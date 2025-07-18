@@ -11,6 +11,9 @@
 #include <cctype>
 #include <algorithm>
 
+#include <nlohmann/json.hpp>
+using json = nlohmann::json;
+
 struct quant_option {
     std::string name;
     llama_ftype ftype;
@@ -45,6 +48,9 @@ static const std::vector<quant_option> QUANT_OPTIONS = {
     { "Q4_K",     LLAMA_FTYPE_MOSTLY_Q4_K_M,   "alias for Q4_K_M",                  },
     { "Q4_K_S",   LLAMA_FTYPE_MOSTLY_Q4_K_S,   " 4.37G, +0.2689 ppl @ Llama-3-8B",  },
     { "Q4_K_M",   LLAMA_FTYPE_MOSTLY_Q4_K_M,   " 4.58G, +0.1754 ppl @ Llama-3-8B",  },
+    // SuperACME
+    { "Q4_SA",    LLAMA_FTYPE_MOSTLY_Q4_SA,    " SuperACME customized 4bit per-channel quantization",   },
+    { "Q16_SA",   LLAMA_FTYPE_MOSTLY_Q16_SA,   " SuperACME customized 16bit per-tensor quantization",   },
     { "Q5_K",     LLAMA_FTYPE_MOSTLY_Q5_K_M,   "alias for Q5_K_M",                  },
     { "Q5_K_S",   LLAMA_FTYPE_MOSTLY_Q5_K_S,   " 5.21G, +0.1049 ppl @ Llama-3-8B",  },
     { "Q5_K_M",   LLAMA_FTYPE_MOSTLY_Q5_K_M,   " 5.33G, +0.0569 ppl @ Llama-3-8B",  },
@@ -113,7 +119,7 @@ static bool try_parse_ftype(const std::string & ftype_str_in, llama_ftype & ftyp
 [[noreturn]]
 static void usage(const char * executable) {
     printf("usage: %s [--help] [--allow-requantize] [--leave-output-tensor] [--pure] [--imatrix] [--include-weights] [--exclude-weights] [--output-tensor-type]\n", executable);
-    printf("       [--token-embedding-type] [--tensor-type] [--keep-split] [--override-kv] model-f32.gguf [model-quant.gguf] type [nthreads]\n\n");
+    printf("       [--token-embedding-type] [--tensor-type] [--keep-split] [--override-kv] [--custom-qinfo] model-f32.gguf [model-quant.gguf] type [nthreads]\n\n");
     printf("  --allow-requantize: Allows requantizing tensors that have already been quantized. Warning: This can severely reduce quality compared to quantizing from 16bit or 32bit\n");
     printf("  --leave-output-tensor: Will leave output.weight un(re)quantized. Increases model size but may also increase quality, especially when requantizing\n");
     printf("  --pure: Disable k-quant mixtures and quantize all tensors to the same type\n");
@@ -126,6 +132,7 @@ static void usage(const char * executable) {
     printf("      Advanced option to selectively quantize tensors. May be specified multiple times.\n");
     printf("  --keep-split: will generate quantized model in the same shards as input\n");
     printf("  --override-kv KEY=TYPE:VALUE\n");
+    printf("  --custom-qinfo file_name: use custom quant info in file_name, e.g., scale, zero_point\n");
     printf("      Advanced option to override model metadata by key in the quantized model. May be specified multiple times.\n");
     printf("Note: --include-weights and --exclude-weights cannot be used together\n");
     printf("\nAllowed quantization types:\n");
@@ -242,6 +249,45 @@ static int prepare_imatrix(const std::string & imatrix_file,
     return m_last_call;
 }
 
+static void prepare_custom_qinfo(const std::string & custom_qinfo_file,
+        std::unordered_map<std::string, std::vector<float>> & custom_qinfo_data) {
+    if (custom_qinfo_file.empty()) {
+        return;
+    }
+
+    std::ifstream in(custom_qinfo_file.c_str(), std::ios::binary);
+    if (!in) {
+        printf("%s: failed to open %s\n",__func__, custom_qinfo_file.c_str());
+        return;
+    }
+    json root = json::parse(in);
+    if (!root.contains("qinfos") || !root["qinfos"].is_object()) {
+        fprintf(stderr, "%s: can not find \"qinfos\" in %s\n", __func__, custom_qinfo_file.c_str());
+        return;
+    }
+
+    for (const auto& [k, v] : root["qinfos"].items()) {
+        if (v.is_array() && !v.empty() && v[0].is_number_float()) {
+            custom_qinfo_data[k] = v.get<std::vector<float>>();
+        } else if (!v.empty() && v.is_number_float()) {
+            custom_qinfo_data[k] = {v.get<float>()};
+        }
+        else {
+            fprintf(stderr, "%s: %s is not float or float array\n", __func__, k.c_str());
+        }
+    }
+    // DEBUG
+    // for (const auto& [key, vec] : custom_qinfo_data) {
+    //     //  printf("%s: key: %s, value: %s\n", __func__, it.key().c_str(), it.value().dump().c_str());
+    //     printf("key: %s, values:", key.c_str());
+    //     for (float val : vec) {
+    //         printf(" %.6f", val);  // 控制小数精度
+    //     }
+    //     printf("\n");
+    // }
+    return;
+}
+
 static ggml_type parse_ggml_type(const char * arg) {
     for (int i = 0; i < GGML_TYPE_COUNT; ++i) {
         auto type = (ggml_type)i;
@@ -295,6 +341,7 @@ int main(int argc, char ** argv) {
 
     int arg_idx = 1;
     std::string imatrix_file;
+    std::string custom_qinfo_file;
     std::vector<std::string> included_weights, excluded_weights;
     std::vector<llama_model_kv_override> kv_overrides;
     std::vector<tensor_quantization> tensor_types;
@@ -338,6 +385,12 @@ int main(int argc, char ** argv) {
             } else {
                 usage(argv[0]);
             }
+        } else if (strcmp(argv[arg_idx], "--custom-qinfo") == 0) {
+            if (arg_idx < argc-1) {
+                custom_qinfo_file = argv[++arg_idx];
+            } else {
+                usage(argv[0]);
+            }
         } else if (strcmp(argv[arg_idx], "--include-weights") == 0) {
             if (arg_idx < argc-1) {
                 included_weights.emplace_back(argv[++arg_idx]);
@@ -367,6 +420,7 @@ int main(int argc, char ** argv) {
 
     std::string imatrix_dataset;
     std::unordered_map<std::string, std::vector<float>> imatrix_data;
+    std::unordered_map<std::string, std::vector<float>> custom_qinfo_data;
     int m_last_call = prepare_imatrix(imatrix_file, imatrix_dataset, included_weights, excluded_weights, imatrix_data);
     if (!imatrix_data.empty()) {
         params.imatrix = &imatrix_data;
@@ -410,6 +464,11 @@ int main(int argc, char ** argv) {
     }
     if (!tensor_types.empty()) {
         params.tensor_types = &tensor_types;
+    }
+
+    prepare_custom_qinfo(custom_qinfo_file, custom_qinfo_data);
+    if (!custom_qinfo_data.empty()) {
+        params.custom_qinfo = &custom_qinfo_data;
     }
 
     llama_backend_init();

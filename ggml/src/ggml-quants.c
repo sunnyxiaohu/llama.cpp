@@ -185,6 +185,37 @@ void quantize_row_q5_1_ref(const float * GGML_RESTRICT x, block_q5_1 * GGML_REST
 }
 
 // reference implementation for deterministic creation of model files
+void quantize_row_q16_SA_ref(const float * GGML_RESTRICT x, block_q16_SA * GGML_RESTRICT y, int64_t k) {
+    assert(k % QK16_SA == 0);
+    const int nb = k / QK16_SA;
+    const int quant_min = - (1 << 15);
+    const int quant_max = (1 << 15) - 1;
+
+    // TODO: 实际上应该是per-tensor的，若外部调用应该要注意按tensor来做，而不是per-row
+    float max = -INFINITY;
+    float min = INFINITY;
+    for (int j = 0; j < k; j++) {
+        max = MAX(max, x[j]);
+        min = MIN(min, x[j]);
+    }
+    const float scale = (max - min) / (quant_max - quant_min);
+    const float inv_scale = scale ? 1.0f/scale : 0.0f;
+    const int zero_point = MAX(MIN(quant_min - roundf(min*inv_scale), quant_max), quant_min);
+
+    for (int i = 0; i < nb; i++) {
+        y[i].scale = GGML_FP32_TO_FP16(scale);
+        y[i].zero_point = zero_point;
+
+        for (int j = 0; j < QK16_SA; ++j) {
+            const float x0 = x[i*QK16_SA + j]*inv_scale;
+
+            y[i].qs[j] = MAX(MIN(roundf(x0) + zero_point, quant_max), quant_min);
+        }
+    }
+}
+
+
+// reference implementation for deterministic creation of model files
 void quantize_row_q8_0_ref(const float * GGML_RESTRICT x, block_q8_0 * GGML_RESTRICT y, int64_t k) {
     assert(k % QK8_0 == 0);
     const int nb = k / QK8_0;
@@ -1271,6 +1302,45 @@ void quantize_row_q4_K_ref(const float * GGML_RESTRICT x, block_q4_K * GGML_REST
     }
 }
 
+void quantize_row_q4_SA_ref(const float * GGML_RESTRICT x, block_q4_SA * GGML_RESTRICT y, int64_t k) {
+    assert(k % QK4_SA == 0);
+    const int nb = k / QK4_SA;
+    static const int qk = QK4_SA;
+
+    float scale;
+
+    // 自动计算通道参数
+    float amax = 0.0f; // absolute max
+    float max  = 0.0f;
+
+    for (int i = 0; i < k; i++) {
+        const float v = x[i];
+        if (amax < fabsf(v)) {
+            amax = fabsf(v);
+            max  = v;
+        }
+    }
+    scale  = max / -8; // amax / 7.5
+    // scale = amax / 7.5;
+
+    // 处理当前行的每个块
+    for (int i = 0; i < nb; i++) {
+        const int start = i * qk;
+        y[i].scale = GGML_FP32_TO_FP16(scale);
+        const float inv_scale = scale ? 1.0f / scale : 0.0f;
+
+        for (int j = 0; j < qk/2; ++j) {
+            const float x0 = x[start + j]*inv_scale; // [-7.5, 7.5]
+            const float x1 = x[start + qk/2 + j]*inv_scale;
+
+            const uint8_t xi0 = MIN(15, (int8_t)(x0 + 8.5f));
+            const uint8_t xi1 = MIN(15, (int8_t)(x1 + 8.5f));
+
+            y[i].qs[j] = xi0 | (xi1 << 4);
+        }
+    }
+}
+
 void dequantize_row_q4_K(const block_q4_K * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
     assert(k % QK_K == 0);
     const int nb = k / QK_K;
@@ -1291,6 +1361,43 @@ void dequantize_row_q4_K(const block_q4_K * GGML_RESTRICT x, float * GGML_RESTRI
             for (int l = 0; l < 32; ++l) *y++ = d1 * (q[l] & 0xF) - m1;
             for (int l = 0; l < 32; ++l) *y++ = d2 * (q[l]  >> 4) - m2;
             q += 32; is += 2;
+        }
+    }
+}
+
+void dequantize_row_q4_SA(const block_q4_SA * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+    static const int qk = QK4_SA;
+
+    assert(k % qk == 0);
+
+    const int nb = k / qk;
+
+    for (int i = 0; i < nb; i++) {
+        const float scale = GGML_FP16_TO_FP32(x[i].scale);
+
+        for (int j = 0; j < qk/2; ++j) {
+            const int x0 = (x[i].qs[j] & 0x0F) - 8; //如果是对称量化，确切的数值其实是7.5，为了硬件实现应该是7
+            const int x1 = (x[i].qs[j] >>   4) - 8;
+
+            y[i*qk + j + 0   ] = x0*scale;
+            y[i*qk + j + qk/2] = x1*scale;
+        }
+    }
+}
+
+void dequantize_row_q16_SA(const block_q16_SA * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+    static const int qk = QK16_SA;
+
+    assert(k % qk == 0);
+
+    const int nb = k / qk;
+
+    for (int i = 0; i < nb; i++) {
+        const float scale = GGML_FP16_TO_FP32(x[i].scale);
+        const float zero_point = x[i].zero_point;
+
+        for (int j = 0; j < qk; ++j) {
+            y[i*qk + j] = (x[i].qs[j] - zero_point)*scale;
         }
     }
 }
@@ -1381,6 +1488,52 @@ size_t quantize_q4_K(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, 
             qrow += row_size;
         }
     }
+    return nrow * row_size;
+}
+
+
+size_t quantize_q4_SA(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * custom_qinfo) {
+    size_t row_size = ggml_row_size(GGML_TYPE_Q4_SA, n_per_row);
+    static const int qk = QK4_SA;
+    assert(n_per_row % qk == 0);
+    const int nb = n_per_row / qk;
+    char * qrow = (char *)dst;
+
+    // 量化每个通道(行)
+    for (int i = 0; i < nrow; i++) {
+        if (custom_qinfo == NULL) {
+            quantize_row_q4_SA_ref(src, (block_q4_SA*)qrow, n_per_row);
+        } else {
+            float scale = custom_qinfo[i];
+            block_q4_SA * y = (block_q4_SA *)qrow;
+            // 处理当前行的每个块
+            for (int j = 0; j < nb; j++) {
+                const int start = j * qk;
+                y[j].scale = GGML_FP32_TO_FP16(scale);
+                const float inv_scale = scale ? 1.0f / scale : 0.0f;
+
+                for (int k = 0; k < qk/2; ++k) {
+                    const float x0 = src[start + k]*inv_scale; // [-7.5, 7.5]
+                    const float x1 = src[start + qk/2 + k]*inv_scale;
+
+                    const uint8_t xi0 = MIN(15, (int8_t)(x0 + 8.5f));
+                    const uint8_t xi1 = MIN(15, (int8_t)(x1 + 8.5f));
+
+                    y[j].qs[k] = xi0 | (xi1 << 4);
+                }
+            }
+        }
+        src += n_per_row;
+        qrow += row_size;
+    }
+
+    return nrow * row_size;
+}
+
+size_t quantize_q16_SA(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * custom_qinfo) {
+    size_t row_size = ggml_row_size(GGML_TYPE_Q16_SA, n_per_row);
+    quantize_row_q16_SA_ref(src, dst, (int64_t)nrow*n_per_row);
+
     return nrow * row_size;
 }
 
@@ -5143,6 +5296,14 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
         case GGML_TYPE_Q4_K:
             {
                 VALIDATE_ROW_DATA_DM_F16_IMPL(block_q4_K, data, nb, d, dmin);
+            } break;
+        case GGML_TYPE_Q4_SA:
+            {
+                // TODO: VALIDATE_ROW_DATA_DM_F16_IMPL(block_q4_K, data, nb, d, dmin);
+            } break;
+        case GGML_TYPE_Q16_SA:
+            {
+                // TODO: VALIDATE_ROW_DATA_DM_F16_IMPL(block_q4_K, data, nb, d, dmin);
             } break;
         case GGML_TYPE_Q5_K:
             {
