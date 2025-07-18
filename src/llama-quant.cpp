@@ -44,6 +44,7 @@ struct quantize_state_impl {
     int n_fallback    = 0;
 
     bool has_imatrix = false;
+    bool has_custom_qinfo = false;
 
     // used to figure out if a model shares tok_embd with the output weight
     bool has_output = false;
@@ -416,10 +417,10 @@ static ggml_type llama_tensor_get_type(quantize_state_impl & qs, ggml_type new_t
     return new_type;
 }
 
-static size_t llama_tensor_quantize_impl(enum ggml_type new_type, const float * f32_data, void * new_data, const int64_t chunk_size, int64_t nrows, int64_t n_per_row, const float * imatrix, std::vector<std::thread> & workers, const int nthread) {
-    if (nthread < 2) {
+static size_t llama_tensor_quantize_impl(enum ggml_type new_type, const float * f32_data, void * new_data, const int64_t chunk_size, int64_t nrows, int64_t n_per_row, const float * imatrix, const float * custom_qinfo, std::vector<std::thread> & workers, const int nthread) {
+    if (nthread < 2 || new_type == GGML_TYPE_Q16_SA) {
         // single-thread
-        size_t new_size = ggml_quantize_chunk(new_type, f32_data, new_data, 0, nrows, n_per_row, imatrix);
+        size_t new_size = ggml_quantize_chunk(new_type, f32_data, new_data, 0, nrows, n_per_row, imatrix, custom_qinfo);
         if (!ggml_validate_row_data(new_type, new_data, new_size)) {
             throw std::runtime_error("quantized data validation failed");
         }
@@ -431,7 +432,7 @@ static size_t llama_tensor_quantize_impl(enum ggml_type new_type, const float * 
     size_t new_size = 0;
     bool valid = true;
     auto compute = [&mutex, &counter, &new_size, &valid, new_type, f32_data, new_data, chunk_size,
-            nrows, n_per_row, imatrix]() {
+            nrows, n_per_row, imatrix, custom_qinfo]() {
         const int64_t nrows_per_chunk = chunk_size / n_per_row;
         size_t local_size = 0;
         while (true) {
@@ -445,7 +446,7 @@ static size_t llama_tensor_quantize_impl(enum ggml_type new_type, const float * 
             }
             lock.unlock();
             const int64_t this_nrow = std::min(nrows - first_row, nrows_per_chunk);
-            size_t this_size = ggml_quantize_chunk(new_type, f32_data, new_data, first_row * n_per_row, this_nrow, n_per_row, imatrix);
+            size_t this_size = ggml_quantize_chunk(new_type, f32_data, new_data, first_row * n_per_row, this_nrow, n_per_row, imatrix, custom_qinfo);
             local_size += this_size;
 
             // validate the quantized data
@@ -510,6 +511,10 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         case LLAMA_FTYPE_MOSTLY_IQ3_S:   default_type = GGML_TYPE_IQ3_S;   break;
         case LLAMA_FTYPE_MOSTLY_IQ3_M:   default_type = GGML_TYPE_IQ3_S;   break;
 
+        // SuperACME
+        case LLAMA_FTYPE_MOSTLY_Q4_SA:   default_type = GGML_TYPE_Q4_SA;   break;
+        case LLAMA_FTYPE_MOSTLY_Q16_SA:  default_type = GGML_TYPE_Q16_SA;  break;
+
         default: throw std::runtime_error(format("invalid output file type %d\n", ftype));
     }
 
@@ -559,6 +564,22 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 for (float f : kv.second) {
                     if (!std::isfinite(f)) {
                         throw std::runtime_error(format("imatrix contains non-finite value %f\n", f));
+                    }
+                }
+            }
+        }
+    }
+    const std::unordered_map<std::string, std::vector<float>> * custom_qinfo_data = nullptr;
+    if (params->custom_qinfo) {
+        custom_qinfo_data = static_cast<const std::unordered_map<std::string, std::vector<float>>*>(params->custom_qinfo);
+        if (custom_qinfo_data) {
+            LLAMA_LOG_INFO("================================ Have custom qdata with %d entries\n",int(custom_qinfo_data->size()));
+            qs.has_custom_qinfo = true;
+            // check custom_qinfo for nans or infs
+            for (const auto & kv : *custom_qinfo_data) {
+                for (float f : kv.second) {
+                    if (!std::isfinite(f)) {
+                        throw std::runtime_error(format("custom_qinfo contains non-finite value %f\n", f));
                     }
                 }
             }
@@ -852,6 +873,29 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                     }
                 }
             }
+            const float * custom_qinfo = nullptr;
+            // if (custom_qinfo_data) {
+            //     auto it = custom_qinfo_data->find(tensor->name);
+            //     if (it == custom_qinfo_data->end()) {
+            //         LLAMA_LOG_INFO("\n====== %s: did not find qinfo for %s\n", __func__, tensor->name);
+            //     } else {
+            //         if (it->second.size() == (size_t)tensor->ne[0]*tensor->ne[2]*2) {
+            //             custom_qinfo = it->second.data();
+            //         } else {
+            //             LLAMA_LOG_INFO("\n====== %s: custom_qinfo size %d is different from 2 x tensor size %d for %s\n", __func__,
+            //                     int(it->second.size()), int(tensor->ne[0]*tensor->ne[2]), tensor->name);
+
+            //             // this can happen when quantizing an old mixtral model with split tensors with a new incompatible custom_qinfo
+            //             // this is a significant error and it may be good idea to abort the process if this happens,
+            //             // since many people will miss the error and not realize that most of the model is being quantized without an custom_qinfo
+            //             // tok_embd should be ignored in this case, since it always causes this warning
+            //             if (name != tn(LLM_TENSOR_TOKEN_EMBD, "weight")) {
+            //                 throw std::runtime_error(format("custom_qinfo size %d is different from tensor size %d for %s",
+            //                         int(it->second.size()), int(tensor->ne[0]*tensor->ne[2]), tensor->name));
+            //             }
+            //         }
+            //     }
+            // }
             if ((new_type == GGML_TYPE_IQ2_XXS ||
                  new_type == GGML_TYPE_IQ2_XS  ||
                  new_type == GGML_TYPE_IQ2_S   ||
@@ -900,9 +944,11 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 const float * f32_data_03 = f32_data + i03 * nelements_matrix;
                 void * new_data_03 = (char *)new_data + ggml_row_size(new_type, n_per_row) * i03 * nrows;
                 const float * imatrix_03 = imatrix ? imatrix + i03 * n_per_row : nullptr;
+                const float * custom_qinfo_03 = custom_qinfo ? custom_qinfo + i03 * n_per_row : nullptr;
 
-                new_size += llama_tensor_quantize_impl(new_type, f32_data_03, new_data_03, chunk_size, nrows, n_per_row, imatrix_03, workers, nthread_use);
+                new_size += llama_tensor_quantize_impl(new_type, f32_data_03, new_data_03, chunk_size, nrows, n_per_row, imatrix_03, custom_qinfo_03, workers, nthread_use);
             }
+
             LLAMA_LOG_INFO("size = %8.2f MiB -> %8.2f MiB\n", ggml_nbytes(tensor)/1024.0/1024.0, new_size/1024.0/1024.0);
         }
         total_size_org += ggml_nbytes(tensor);
@@ -944,6 +990,7 @@ llama_model_quantize_params llama_model_quantize_default_params() {
         /*.pure                        =*/ false,
         /*.keep_split                  =*/ false,
         /*.imatrix                     =*/ nullptr,
+        /*.custom_qinfo                =*/ nullptr,
         /*.kv_overrides                =*/ nullptr,
         /*.tensor_type                 =*/ nullptr,
     };

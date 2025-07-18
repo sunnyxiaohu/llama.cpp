@@ -96,7 +96,7 @@ static void init_tensor_uniform(ggml_tensor * tensor, float min = -1.0f, float m
 
             auto quantize_thread = [&](size_t start, size_t end) {
                 ggml_quantize_chunk(tensor->type, data.data(), dataq.data(),
-                    start * blck_size, end - start, blck_size, im);
+                    start * blck_size, end - start, blck_size, im, NULL);
             };
 
             const size_t min_blocks_per_thread = 1;

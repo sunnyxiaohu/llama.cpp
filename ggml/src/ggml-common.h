@@ -87,6 +87,8 @@ typedef sycl::half2 ggml_half2;
 // QK_K = super-block size
 
 #define QK_K 256
+#define QK4_SA 32
+#define QK16_SA 32
 #define K_SCALE_SIZE 12
 
 #if defined(GGML_COMMON_DECL_CUDA) || defined(GGML_COMMON_DECL_HIP) || defined(GGML_COMMON_DECL_SYCL)
@@ -183,6 +185,20 @@ typedef struct {
     uint8_t qs[QK4_1 / 2]; // nibbles / quants
 } block_q4_1;
 static_assert(sizeof(block_q4_1) == 2 * sizeof(ggml_half) + QK4_1 / 2, "wrong q4_1 block size/padding");
+
+// SuperACME
+typedef struct {  // Per-Channel分块量化
+    ggml_half scale;       // 通道缩放因子
+    uint8_t qs[QK4_SA / 2]; // 量化数据
+} block_q4_SA;
+static_assert(sizeof(block_q4_SA) == sizeof(ggml_half) + QK4_SA / 2, "wrong q4_SA block size/padding");
+
+typedef struct {  // Per-tensor分块量化
+    ggml_half scale;       // 块的缩放因子
+    int16_t zero_point; // 块的零点值
+    int16_t qs[QK16_SA]; // 量化数据
+} block_q16_SA;
+static_assert(sizeof(block_q16_SA) == sizeof(ggml_half) + (1+QK16_SA)*sizeof(int16_t), "wrong q16_SA block size/padding");
 
 #define QK5_0 32
 typedef struct {

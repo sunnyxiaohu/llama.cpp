@@ -388,7 +388,10 @@ extern "C" {
         // GGML_TYPE_IQ4_NL_4_4 = 36,
         // GGML_TYPE_IQ4_NL_4_8 = 37,
         // GGML_TYPE_IQ4_NL_8_8 = 38,
-        GGML_TYPE_COUNT   = 39,
+        // SuperACME
+        GGML_TYPE_Q4_SA   = 100,
+        GGML_TYPE_Q16_SA  = 101,
+        GGML_TYPE_COUNT   = 102,
     };
 
     // precision
@@ -2137,7 +2140,8 @@ extern "C" {
                    int64_t   start,
                    int64_t   nrows,
                    int64_t   n_per_row,
-               const float * imatrix);
+               const float * imatrix,
+               const float * custom_qinfo);
 
 #ifdef __cplusplus
     // restrict not standard in C++
