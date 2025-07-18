@@ -1376,7 +1376,7 @@ void dequantize_row_q4_SA(const block_q4_SA * GGML_RESTRICT x, float * GGML_REST
         const float scale = GGML_FP16_TO_FP32(x[i].scale);
 
         for (int j = 0; j < qk/2; ++j) {
-            const int x0 = (x[i].qs[j] & 0x0F) - 8; //如果是对称量化，确切的数值其实是7.5，为了硬件实现应该是7
+            const int x0 = (x[i].qs[j] & 0x0F) - 8;
             const int x1 = (x[i].qs[j] >>   4) - 8;
 
             y[i*qk + j + 0   ] = x0*scale;
