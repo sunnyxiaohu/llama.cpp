@@ -81,11 +81,15 @@ class ModelBase:
     block_count: int
     tensor_map: gguf.TensorNameMap
 
+    # custom qinfo
+    fcustom_qinfo: Path
+
     def __init__(self, dir_model: Path, ftype: gguf.LlamaFileType, fname_out: Path, *, is_big_endian: bool = False,
                  use_temp_file: bool = False, eager: bool = False,
                  metadata_override: Path | None = None, model_name: str | None = None,
                  split_max_tensors: int = 0, split_max_size: int = 0, dry_run: bool = False,
-                 small_first_shard: bool = False, hparams: dict[str, Any] | None = None, remote_hf_model_id: str | None = None):
+                 small_first_shard: bool = False, hparams: dict[str, Any] | None = None, remote_hf_model_id: str | None = None,
+                 fcustom_qinfo: Path = None):
         if type(self) is ModelBase or \
                 type(self) is TextModel or \
                 type(self) is MmprojModel:
@@ -135,6 +139,7 @@ class ModelBase:
         # Configure GGUF Writer
         self.gguf_writer = gguf.GGUFWriter(path=None, arch=gguf.MODEL_ARCH_NAMES[self.model_arch], endianess=self.endianess, use_temp_file=self.use_temp_file,
                                            split_max_tensors=split_max_tensors, split_max_size=split_max_size, dry_run=dry_run, small_first_shard=small_first_shard)
+        self.fcustom_qinfo = fcustom_qinfo
 
     @classmethod
     def add_prefix_to_filename(cls, path: Path, prefix: str) -> Path:
@@ -252,6 +257,62 @@ class ModelBase:
     # some models need extra generated tensors (like rope_freqs)
     def generate_extra_tensors(self) -> Iterable[tuple[str, Tensor]]:
         return ()
+
+    def prepare_custom_qinfo(self):
+        if self.fcustom_qinfo is None:
+            return
+
+        custom_qinfo = json.load(open(self.fcustom_qinfo, 'r'))
+        new_custom_qinfo = {"qinfos": {}}
+        for name, data_torch in chain(self.generate_extra_tensors(), self.get_tensors()):
+            if not name.endswith((".weight")):
+                continue
+
+            mod_name = name.replace(".weight", "")
+            # use the first number-like part of the tensor name as the block id
+            bid = None
+            for part in name.split("."):
+                if part.isdecimal():
+                    bid = int(part)
+                    break
+            # prepare weight quantization info
+            mod_wq_name = mod_name + ".weight_fake_quant"
+            if mod_wq_name not in custom_qinfo:
+                logger.warning(f"Not found {mod_wq_name} in {self.fcustom_qinfo}")
+                continue
+            qinfo = custom_qinfo[mod_wq_name]
+            idx = 0
+            for new_name, data_torch in (self.modify_tensors(data_torch, name, bid)):
+                if isinstance(qinfo['scale'], list):
+                    new_custom_qinfo["qinfos"][new_name] = [s[0] for s in qinfo['scale']]
+                    assert len(new_custom_qinfo["qinfos"][new_name]) == data_torch.shape[0], f'Shape MissMatch for {new_name}: {len(new_custom_qinfo["qinfos"][new_name])} vs {data_torch.shape[0]}'
+                else:
+                    new_custom_qinfo["qinfos"][new_name] = qinfo['scale']
+                idx += 1
+            if idx != 1:
+                logger.warning(f'{mod_name} has {idx} new_names')
+            # prepare activation quantization info
+            act_names = ['input_act_fake_quant', 'output_act_fake_quant', 'firstinput_act_fake_quant', 'secondinput_act_fake_quant']
+            for act_name in act_names:
+                mod_act_name = mod_name + '.' + act_name
+                if mod_act_name not in custom_qinfo:
+                    continue
+                qinfo = custom_qinfo[mod_act_name]
+                idx = 0
+                for new_name, data_torch in (self.modify_tensors(data_torch, name, bid)):
+                    if isinstance(qinfo['scale'], list):
+                        raise ValueError(f'Unsupported qinfo type: <{type(qinfo["scale"])}> for {name}')
+                    else:
+                        new_act_name = new_name.replace(".weight", ".") + act_name
+                        self.gguf_writer.add_array(new_act_name, [qinfo['scale'], float(qinfo['zero_point'])])
+                        # self.gguf_writer.add_float32(new_act_name, qinfo['scale'])
+                    idx += 1
+                if idx != 1:
+                    logger.warning(f'{mod_name} has {idx} new_names')
+
+        with open(self.fname_out.parent / self.fname_out.name.replace(".gguf", "_qinfo.json"), 'w') as f:
+            json.dump(new_custom_qinfo, f, indent=4)
+
 
     def prepare_tensors(self):
         max_name_len = max(len(s) for _, s in self.tensor_map.mapping.values()) + len(".weight,")
@@ -401,6 +462,7 @@ class ModelBase:
 
     def write(self):
         self.prepare_tensors()
+        self.prepare_custom_qinfo()
         self.prepare_metadata(vocab_only=False)
         self.gguf_writer.write_header_to_file(path=self.fname_out)
         self.gguf_writer.write_kv_data_to_file()
@@ -6401,6 +6463,10 @@ def parse_args() -> argparse.Namespace:
         "--mmproj", action="store_true",
         help="(Experimental) Export multimodal projector (mmproj) for vision models. This will only work on some vision models. A prefix 'mmproj-' will be added to the output file name.",
     )
+    parser.add_argument(
+        "--fcustom_qinfo", type=Path,
+        help="path to custom_qinfo; default.",
+    )
 
     args = parser.parse_args()
     if not args.print_supported_models and args.model is None:
@@ -6515,7 +6581,8 @@ def main() -> None:
                                      split_max_tensors=args.split_max_tensors,
                                      split_max_size=split_str_to_n_bytes(args.split_max_size), dry_run=args.dry_run,
                                      small_first_shard=args.no_tensor_first_split,
-                                     remote_hf_model_id=str(args.model) if args.remote else None)
+                                     remote_hf_model_id=str(args.model) if args.remote else None,
+                                     fcustom_qinfo=args.fcustom_qinfo)
 
         if args.vocab_only:
             logger.info("Exporting model vocab...")
