@@ -362,6 +362,8 @@ struct llama_model {
 
     // for quantize-stats only
     std::vector<std::pair<std::string, struct ggml_tensor *>> tensors_by_name;
+    // 激活的量化信息
+    std::unordered_map<std::string, std::array<float, 2>> act_qinfos_by_name;
 
     int64_t t_load_us  = 0;
     int64_t t_start_us = 0;

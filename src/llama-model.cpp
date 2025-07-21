@@ -434,6 +434,22 @@ void llama_model::load_hparams(llama_model_loader & ml) {
         gguf_kv.emplace(name, value);
     }
 
+    // get activation qinfo
+    for (int i = 0; i < gguf_get_n_kv(ctx); i++) {
+        gguf_type type = gguf_get_kv_type(ctx, i);
+        const char * name = gguf_get_key(ctx, i);
+        if (std::strstr(name, "_act_") == nullptr) {
+            continue;
+        }
+        if (type != GGUF_TYPE_ARRAY) {
+            continue;;
+        }
+        std::array<float, 2> qinfo_arr;
+        std::fill(qinfo_arr.begin(), qinfo_arr.end(), 0.0f);
+        ml.get_key_or_arr(name, qinfo_arr, 2, true);
+        act_qinfos_by_name.emplace(name, qinfo_arr);
+    }
+
     // get general kv
     ml.get_key(LLM_KV_GENERAL_NAME, name, false);
 

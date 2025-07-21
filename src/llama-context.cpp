@@ -1371,7 +1371,7 @@ llm_graph_result_ptr llama_context::graph_build(
               const llama_ubatch & ubatch,
                   llm_graph_type   gtype,
       const llama_memory_state_i * mstate) {
-    return model.build_graph(
+    llm_graph_result_ptr gf_ptr = model.build_graph(
             {
                 /*.ctx         =*/ ctx,
                 /*.arch        =*/ model.arch,
@@ -1387,6 +1387,25 @@ llm_graph_result_ptr llama_context::graph_build(
                 /*.n_outputs   =*/ n_outputs,
                 /*.cb          =*/ graph_get_cb(),
             }, gf, gtype);
+
+    // 复制量化信息
+    const int count =  model.act_qinfos_by_name.size();
+    std::vector<const char *> names;
+    std::vector<float> scales;
+    std::vector<int16_t> zero_points;
+
+    names.reserve(count);
+    scales.reserve(count);
+    zero_points.reserve(count);
+    for (const auto &kv: model.act_qinfos_by_name) {
+        const std::string &name = kv.first;
+        const std::array<float, 2> & values = kv.second;
+        names.push_back(name.c_str());
+        scales.push_back(values[0]);
+        zero_points.push_back(static_cast<int16_t>(values[1]));
+    }
+    ggml_graph_set_qinfos(gf, names.data(), scales.data(), zero_points.data(), count);
+    return gf_ptr;
 }
 
 ggml_status llama_context::graph_compute(

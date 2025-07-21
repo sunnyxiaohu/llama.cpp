@@ -5987,6 +5987,7 @@ static size_t ggml_graph_nbytes(size_t size, bool grads) {
     }
     incr_ptr_aligned(&p, ggml_bitset_size(hash_size) * sizeof(ggml_bitset_t), sizeof(ggml_bitset_t));
 
+    incr_ptr_aligned(&p, size * sizeof(struct ggml_quant_info), GGML_MEM_ALIGN); // quant info
     size_t nbytes = (size_t) p;
     return nbytes;
 }
@@ -6000,6 +6001,7 @@ size_t ggml_graph_overhead(void) {
 }
 
 struct ggml_cgraph * ggml_new_graph_custom(struct ggml_context * ctx, size_t size, bool grads) {
+    // TODO: 新增quant_info的bool变量，以减少不必要的内存申请
     const size_t obj_size = ggml_graph_nbytes(size, grads);
     struct ggml_object * obj = ggml_new_object(ctx, GGML_OBJECT_TYPE_GRAPH, obj_size);
     struct ggml_cgraph * cgraph = (struct ggml_cgraph *) ((char *) ctx->mem_buffer + obj->offs);
@@ -6017,6 +6019,8 @@ struct ggml_cgraph * ggml_new_graph_custom(struct ggml_context * ctx, size_t siz
 
     ggml_bitset_t * hash_used = incr_ptr_aligned(&p, ggml_bitset_size(hash_size) * sizeof(ggml_bitset_t), sizeof(ggml_bitset_t));
 
+    struct ggml_quant_info* quant_info_ptr =      incr_ptr_aligned(&p, size * sizeof(struct ggml_quant_info), GGML_MEM_ALIGN);
+
     // check that we allocated the correct amount of memory
     assert(obj_size == (size_t)((char *)p - (char *)cgraph));
 
@@ -6024,10 +6028,12 @@ struct ggml_cgraph * ggml_new_graph_custom(struct ggml_context * ctx, size_t siz
         /*.size         =*/ size,
         /*.n_nodes      =*/ 0,
         /*.n_leafs      =*/ 0,
+        /*.n_qinfos     =*/ 0,
         /*.nodes        =*/ nodes_ptr,
         /*.grads        =*/ grads_ptr,
         /*.grad_accs    =*/ grad_accs_ptr,
         /*.leafs        =*/ leafs_ptr,
+        /*.activation_quant_info = */ quant_info_ptr,
         /*.hash_table   =*/ { hash_size, hash_used, hash_keys_ptr },
         /*.order        =*/ GGML_CGRAPH_EVAL_ORDER_LEFT_TO_RIGHT,
     };
@@ -6046,14 +6052,22 @@ struct ggml_cgraph * ggml_new_graph(struct ggml_context * ctx) {
 }
 
 struct ggml_cgraph ggml_graph_view(struct ggml_cgraph * cgraph0, int i0, int i1) {
+    int n_qinfos = 0;
+    for (int i=i0; i<i1; i++) {
+        if ((cgraph0->act_quant_info + i)->name[0] != '\0'){
+            n_qinfos ++;
+        }
+    }
     struct ggml_cgraph cgraph = {
         /*.size             =*/ 0,
         /*.n_nodes          =*/ i1 - i0,
         /*.n_leafs          =*/ 0,
+        /*.n_qinfos         =*/ n_qinfos,
         /*.nodes            =*/ cgraph0->nodes + i0,
         /*.grads            =*/ NULL, // gradients would need visited_hash_set
         /*.grad_accs        =*/ NULL,
         /*.leafs            =*/ NULL,
+        /*.act_quant_info   =*/ cgraph0->act_quant_info + i0,
         /*.visited_hash_set =*/ { 0, NULL, NULL },
         /*.order            =*/ cgraph0->order,
     };
@@ -6194,6 +6208,62 @@ void ggml_graph_add_node(struct ggml_cgraph * cgraph, struct ggml_tensor * tenso
     GGML_ASSERT(cgraph->size > cgraph->n_nodes);
     cgraph->nodes[cgraph->n_nodes] = tensor;
     cgraph->n_nodes++;
+}
+
+void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, float * scales, int16_t * zero_points, int n_qinfos) {
+    cgraph->n_qinfos = 0;
+    for (int i = 0; i < cgraph->n_nodes; i++) {
+        struct ggml_tensor * node = cgraph->nodes[i];
+        struct ggml_quant_info * qinfo = &cgraph->act_quant_info[i];
+        qinfo->name[0] = '\0';
+        // 处理该节点激活的量化信息
+        // TDL: 支持更多的op和类型
+        if (node->op == GGML_OP_MUL_MAT && node->type == GGML_TYPE_Q16_SA) {
+            // continue;
+            struct ggml_tensor * src0 = node->src[0];
+            if (src0->type != GGML_TYPE_Q4_SA) {
+                continue;
+            }
+
+            // 获取src0名称前缀
+            const char *suffix = ".weight";
+            size_t name_len = strlen(src0->name);
+            size_t suffix_len = strlen(suffix);
+            if (name_len <= suffix_len ||
+                strcmp(src0->name + name_len - suffix_len, suffix) != 0) {
+                continue;
+            }
+
+            char weight_prefix[name_len - suffix_len + 1];
+            strncpy(weight_prefix, src0->name, name_len - suffix_len);
+            weight_prefix[name_len - suffix_len] = '\0';
+            for (int j = 0; j < n_qinfos; j++) {
+                // 将src0的name和(graph->act_quant_info).name匹配起来，如果他们前缀一样，则认为是匹配成功。src0->name的后缀为'.weight'， (graph->act_quant_info).name的后缀为'input_act_fake_quant'
+                const char *quant_name = names[j];
+                const char *act_suffix = ".output_act_fake_quant";
+                size_t quant_name_len = strlen(quant_name);
+                size_t act_suffix_len = strlen(act_suffix);
+                if (quant_name_len <= act_suffix_len ||
+                    strcmp(quant_name + quant_name_len - act_suffix_len, act_suffix) != 0) {
+                    continue;
+                }
+
+                char quant_prefix[quant_name_len - act_suffix_len + 1];
+                strncpy(quant_prefix, quant_name, quant_name_len - act_suffix_len);
+                quant_prefix[quant_name_len - act_suffix_len] = '\0';
+                if (strcmp(weight_prefix, quant_prefix) == 0) {
+                    strncpy(qinfo->name, quant_name, sizeof(qinfo->name) - 1);
+                    qinfo->name[sizeof(qinfo->name) - 1] = '\0'; // 确保null终止
+                    qinfo->scale = scales[j];
+                    qinfo->zero_point = zero_points[j];
+                    cgraph->n_qinfos++;
+
+                    GGML_LOG_DEBUG("%s: find [%d] qinfo %s, by using %s, with scale: %.6f, zp: %d\n", __func__, cgraph->n_qinfos, node->name, quant_name, scales[j], zero_points[j]);
+                    break;
+                }
+            }
+        }
+    }
 }
 
 struct ggml_tensor * ggml_graph_get_tensor(const struct ggml_cgraph * cgraph, const char * name) {
