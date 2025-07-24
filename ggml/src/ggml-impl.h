@@ -292,15 +292,25 @@ enum ggml_cgraph_eval_order {
     GGML_CGRAPH_EVAL_ORDER_COUNT
 };
 
+// 新增：用于单个张量的量化信息
+struct ggml_quant_info {
+    char name[256];
+    float scale;       // 量化缩放因子
+    int16_t zero_point; // 量化零点 (通常用于int8量化)
+};
+
 struct ggml_cgraph {
     int size;    // maximum number of nodes/leafs/grads/grad_accs
     int n_nodes; // number of nodes currently in use
     int n_leafs; // number of leafs currently in use
+    int n_qinfos; // number of qinfos currently in use
 
     struct ggml_tensor ** nodes;     // tensors with data that can change if the graph is evaluated
     struct ggml_tensor ** grads;     // the outputs of these tensors are the gradients of the nodes
     struct ggml_tensor ** grad_accs; // accumulators for node gradients
     struct ggml_tensor ** leafs;     // tensors with constant data
+
+    struct ggml_quant_info * act_quant_info; // 数组：存储nodes数组对应索引位置激活的量化信息
 
     struct ggml_hash_set visited_hash_set;
 

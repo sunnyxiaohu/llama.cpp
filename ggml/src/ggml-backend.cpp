@@ -1241,11 +1241,14 @@ static void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct gg
         sched->graph.size = graph_size;
         sched->graph.nodes = (ggml_tensor **) realloc(sched->graph.nodes, graph_size * sizeof(struct ggml_tensor *));
         sched->graph.leafs = (ggml_tensor **) realloc(sched->graph.leafs, graph_size * sizeof(struct ggml_tensor *));
+        sched->graph.act_quant_info = (ggml_quant_info*) realloc(sched->graph.act_quant_info, graph_size * sizeof(struct ggml_quant_info));
         GGML_ASSERT(sched->graph.nodes != NULL);
         GGML_ASSERT(sched->graph.leafs != NULL);
+        GGML_ASSERT(sched->graph.act_quant_info != NULL);
     }
     sched->graph.n_nodes = 0;
     sched->graph.n_leafs = 0;
+    sched->graph.n_qinfos = 0;
 
     struct ggml_cgraph * graph_copy = &sched->graph;
 
@@ -1315,6 +1318,15 @@ static void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct gg
         sched->leaf_backend_ids[graph_copy->n_leafs] = tensor_backend_id(leaf);
         assert(graph_copy->size > graph_copy->n_leafs);
         graph_copy->leafs[graph_copy->n_leafs++] = leaf;
+    }
+    // add qinfos from the original graph
+    // TDL(shiguang): support backends
+    graph_copy->n_qinfos = graph->n_qinfos;
+    for (int i = 0; i < graph->n_nodes; i++) {
+        struct ggml_quant_info qinfo = graph->act_quant_info[i];
+        // sched->leaf_backend_ids[graph_copy->n_leafs] = tensor_backend_id(leaf);
+        // assert(graph_copy->size > graph_copy->n_leafs);
+        graph_copy->act_quant_info[i] = qinfo;
     }
 }
 
