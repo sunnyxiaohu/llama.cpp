@@ -1876,6 +1876,41 @@ bool ggml_backend_compare_graph_backend(ggml_backend_t backend1, ggml_backend_t 
     return true;
 }
 
+bool ggml_backend_compare_graph_dtype(ggml_backend_t backend, struct ggml_cgraph * graph_ref, struct ggml_cgraph * graph, ggml_backend_eval_callback init_callback, ggml_backend_eval_callback callback, void * user_data) {
+
+    struct ggml_cgraph * g1 = graph_ref;
+    struct ggml_cgraph * g2 = graph;
+
+    assert(g1->n_nodes == g2->n_nodes);
+
+    for (int i = 0; i < g1->n_nodes; i++) {
+        struct ggml_tensor * t1 = g1->nodes[i];
+        struct ggml_tensor * t2 = g2->nodes[i];
+
+        assert(t1->op == t2->op);
+
+        struct ggml_cgraph g1v = ggml_graph_view(g1, i, i + 1);
+        struct ggml_cgraph g2v = ggml_graph_view(g2, i, i + 1);
+
+        ggml_backend_graph_compute(backend, &g1v);
+
+        // init from inference
+        init_callback(i, t1, t2, user_data);
+        ggml_backend_graph_compute(backend, &g2v);
+
+        if (ggml_is_view_op(t1->op)) {
+            continue;
+        }
+
+        // compare results, calculate rms etc
+        if (!callback(i, t1, t2, user_data)) {
+            break;
+        }
+    }
+
+    return true;
+}
+
 // CPU backend - buffer
 
 static void * ggml_backend_cpu_buffer_get_base(ggml_backend_buffer_t buffer) {

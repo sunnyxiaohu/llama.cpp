@@ -1727,6 +1727,13 @@ void quantize_row_q4_SA(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, 
     quantize_row_q4_SA_ref(x, y, k);
 }
 
+void quantize_row_q16_SA(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
+    assert(k % QK16_SA == 0);
+
+    block_q16_SA * GGML_RESTRICT y = vy;
+    quantize_row_q16_SA_ref(x, y, k);
+}
+
 // ====================== Ternary (de)-quantization (BitNet b1.58 and TriLMs)
 
 void quantize_row_tq1_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
@@ -13912,6 +13919,72 @@ void ggml_vec_dot_q4_SA_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const vo
 
         int sumi = sumi0 + sumi1;
         sumf += sumi*GGML_FP16_TO_FP32(x[ib].scale)*GGML_FP16_TO_FP32(y[ib].d);
+    }
+
+    *s = sumf;
+}
+
+void ggml_vec_dot_q4_SA_q16_SA(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    const int qk = QK16_SA;
+    const int nb = n / qk;
+
+    assert(n % qk == 0);
+
+    const block_q4_SA * GGML_RESTRICT x = vx;
+    const block_q16_SA * GGML_RESTRICT y = vy;
+
+    int ib = 0;
+    float sumf = 0.0;
+
+    for (; ib < nb; ++ib) {
+        int sumi0 = 0;
+        int sumi1 = 0;
+        int bsum = 0;
+
+        for (int j = 0; j < qk/2; ++j) {
+            const int v0 = (x[ib].qs[j] & 0x0F) - 8;
+            const int v1 = (x[ib].qs[j] >>   4) - 8;
+
+            sumi0 += (v0 * y[ib].qs[j]);
+            sumi1 += (v1 * y[ib].qs[j + qk/2]);
+            bsum += (v0 + v1);
+        }
+
+        int sumi = sumi0 + sumi1 - (bsum * y[ib].zero_point);
+        sumf += sumi*GGML_FP16_TO_FP32(x[ib].scale)*GGML_FP16_TO_FP32(y[ib].scale);
+        // sumf += MIN(65535, (int16_t)(sumi*GGML_FP16_TO_FP32(x[ib].scale)*GGML_FP16_TO_FP32(y[ib].scale)/GGML_FP16_TO_FP32(s_s) + 0.5f) + s_z);
+    }
+
+    *s = sumf;
+}
+
+void ggml_vec_dot_q16_SA_q16_SA(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    const int qk = QK16_SA;
+    const int nb = n / qk;
+
+    assert(n % qk == 0);
+
+    const block_q16_SA * GGML_RESTRICT x = vx;
+    const block_q16_SA * GGML_RESTRICT y = vy;
+
+    int ib = 0;
+    float sumf = 0.0;
+
+    for (; ib < nb; ++ib) {
+        int64_t sumi0 = 0;
+        int64_t bsum = 0;
+        int64_t csum = 0;
+
+        for (int j = 0; j < qk; ++j) {
+            const int v0 = x[ib].qs[j];
+            const int v1 = y[ib].qs[j];
+            sumi0 += (v0 * v1);
+            bsum += v0;
+            csum += v1;
+        }
+
+        int64_t sumi = sumi0 - (bsum * y[ib].zero_point) - (csum * x[ib].zero_point) + (qk * x[ib].zero_point * y[ib].zero_point);
+        sumf += sumi*GGML_FP16_TO_FP32(x[ib].scale)*GGML_FP16_TO_FP32(y[ib].scale);
     }
 
     *s = sumf;

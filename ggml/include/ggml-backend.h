@@ -340,6 +340,8 @@ extern "C" {
 
     // Compare the output of two backends
     GGML_API bool ggml_backend_compare_graph_backend(ggml_backend_t backend1, ggml_backend_t backend2, struct ggml_cgraph * graph, ggml_backend_eval_callback callback, void * user_data);
+    // Compare the output of two graphs with different data type
+    bool ggml_backend_compare_graph_dtype(ggml_backend_t backend, struct ggml_cgraph * graph_ref, struct ggml_cgraph * graph, ggml_backend_eval_callback init_callback, ggml_backend_eval_callback callback, void * user_data);
 
     // Tensor initialization
     GGML_API enum ggml_status ggml_backend_tensor_alloc(ggml_backend_buffer_t buffer, struct ggml_tensor * tensor, void * addr);
