@@ -370,8 +370,14 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
     },
     [GGML_TYPE_Q4_SA] = {
         .from_float               = quantize_row_q4_SA,
-        .vec_dot                  = ggml_vec_dot_q4_SA_q8_0,
-        .vec_dot_type             = GGML_TYPE_Q8_0,
+        .vec_dot                  = ggml_vec_dot_q4_SA_q16_SA,
+        .vec_dot_type             = GGML_TYPE_Q16_SA,
+        .nrows                    = 1,
+    },
+    [GGML_TYPE_Q16_SA] = {
+        .from_float               = quantize_row_q16_SA,
+        .vec_dot                  = ggml_vec_dot_q16_SA_q16_SA,
+        .vec_dot_type             = GGML_TYPE_Q16_SA,
         .nrows                    = 1,
     },
 };
@@ -1220,13 +1226,16 @@ static void ggml_compute_forward_mul_mat_one_chunk(
     // attempt to reduce false-sharing (does not seem to make a difference)
     // 16 * 2, accounting for mmla kernels
     float tmp[32];
-
-    for (int64_t iir1 = ir1_start; iir1 < ir1_end; iir1 += blck_1) {
-        for (int64_t iir0 = ir0_start; iir0 < ir0_end; iir0 += blck_0) {
-            for (int64_t ir1 = iir1; ir1 < iir1 + blck_1 && ir1 < ir1_end; ir1 += num_rows_per_vec_dot) {
-                const int64_t i13 = (ir1 / (ne12 * ne1));
-                const int64_t i12 = (ir1 - i13 * ne12 * ne1) / ne1;
-                const int64_t i11 = (ir1 - i13 * ne12 * ne1 - i12 * ne1);
+    // out = x0.t() x x1, 输出的行数就是
+    // 假设x0: [1024, 2048], x1: [1024, 6], 则out: [2048, 6]，
+    // 也就是说输出out的行序号就是x1的行序号
+    for (int64_t iir1 = ir1_start; iir1 < ir1_end; iir1 += blck_1) { // 输出块的行，每次处理一个block1
+        for (int64_t iir0 = ir0_start; iir0 < ir0_end; iir0 += blck_0) { // 输出块的列，每次处理一个block0
+            for (int64_t ir1 = iir1; ir1 < iir1 + blck_1 && ir1 < ir1_end; ir1 += num_rows_per_vec_dot) { // 对块内每一行 ir1，找出其在 src0/src1 中对应的 offset，然后处理所有列
+                // (ir1 == i13 * ne2 * ne1 + i12 * ne1 + i11)
+                const int64_t i13 = (ir1 / (ne12 * ne1)); // 输出行序号ir1在输入x1中第3维索引
+                const int64_t i12 = (ir1 - i13 * ne12 * ne1) / ne1; // 输出行序号ir1在输入x1中第2维索引
+                const int64_t i11 = (ir1 - i13 * ne12 * ne1 - i12 * ne1);// 输出行序号ir1在输入x1中第1维索引
 
                 // broadcast src0 into src1
                 const int64_t i03 = i13 / r3;
@@ -1246,18 +1255,32 @@ static void ggml_compute_forward_mul_mat_one_chunk(
                     (src1_cont || src1->type != vec_dot_type
                         ? (i11 + i12 * ne11 + i13 * ne12 * ne11) * row_size
                         : (i11 * nb11 + i12 * nb12 + i13 * nb13));
-                float * dst_col = (float*)((char*)dst->data + (i1 * nb1 + i2 * nb2 + i3 * nb3));
+                char* dst_col = (char*)dst->data + (i1 * nb1 + i2 * nb2 + i3 * nb3);
 
                 //for (int64_t ir0 = iir0; ir0 < iir0 + blck_0 && ir0 < ir0_end; ++ir0) {
                 //    vec_dot(ne00, &dst_col[ir0], src0_row + ir0*nb01, src1_col);
                 //}
 
-                for (int64_t ir0 = iir0; ir0 < iir0 + blck_0 && ir0 < ir0_end; ir0 += num_rows_per_vec_dot) {
+                for (int64_t ir0 = iir0; ir0 < iir0 + blck_0 && ir0 < ir0_end; ir0 += num_rows_per_vec_dot) { // 计算输出块中的每一列上的值，通过 vec_dot 实际执行点积
                     vec_dot(ne00, &tmp[ir0 - iir0], (num_rows_per_vec_dot > 1 ? 16 : 0), src0_row + ir0 * nb01, (num_rows_per_vec_dot > 1 ? nb01 : 0), src1_col, (num_rows_per_vec_dot > 1 ? src1_col_stride : 0), num_rows_per_vec_dot);
                 }
 
-                for (int cn = 0; cn < num_rows_per_vec_dot; ++cn) {
-                    memcpy(&dst_col[iir0 + cn * nb1 / nb0], tmp + (cn * 16), (MIN(iir0 + blck_0, ir0_end) - iir0) * sizeof(float));
+                if (dst->type == GGML_TYPE_F32) {
+                    float* dst_col1 = (float*)dst_col;
+                    for (int cn = 0; cn < num_rows_per_vec_dot; ++cn) {
+                        memcpy(&dst_col1[iir0 + cn * nb1 / nb0], tmp + (cn * 16), (MIN(iir0 + blck_0, ir0_end) - iir0) * sizeof(float));
+                    }
+                } else {
+                    GGML_ASSERT(dst->type == GGML_TYPE_Q16_SA);
+                    block_q16_SA* dst_col1 = (block_q16_SA*)dst_col;
+                    for (int64_t ir0 = iir0; ir0 < iir0 + blck_0 && ir0 < ir0_end; ++ir0) {
+                        const int ib = ir0  / ggml_blck_size(dst->type);  // 第几个block_q16_SA
+                        const int jb = ir0  % ggml_blck_size(dst->type);; // block_q16_SA中的第几个qs
+                        const float scale = GGML_FP16_TO_FP32(dst_col1[ib].scale);
+                        const int16_t zero_point = dst_col1[ib].zero_point;
+                        const int v = roundf(tmp[ir0 - iir0] / scale) + zero_point;
+                        dst_col1[ib].qs[jb] = MAX(MIN(v, (1 << 15) - 1), - (1 << 15));
+                    }
                 }
             }
         }
@@ -1290,7 +1313,12 @@ static void ggml_compute_forward_mul_mat(
     GGML_ASSERT(nb10 == ggml_type_size(src1->type));
 
     // dst cannot be transposed or permuted
-    GGML_ASSERT(nb0 == sizeof(float));
+    if (dst->type == GGML_TYPE_Q16_SA) {
+        GGML_ASSERT(nb0 == ggml_type_size(GGML_TYPE_Q16_SA));
+    } else {
+        GGML_ASSERT(nb0 == sizeof(float));
+    }
+
     GGML_ASSERT(nb0 <= nb1);
     GGML_ASSERT(nb1 <= nb2);
     GGML_ASSERT(nb2 <= nb3);
@@ -1299,6 +1327,7 @@ static void ggml_compute_forward_mul_mat(
     //   compute by src0 rows
 
     // TODO: extract to "extra_op"
+
 #if GGML_USE_LLAMAFILE
     // broadcast factors
     const int64_t r2 = ne12 / ne02;
@@ -2876,7 +2905,20 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
 
     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
         struct ggml_tensor * node = cgraph->nodes[node_n];
-
+        struct ggml_quant_info * qinfo = &cgraph->act_quant_info[node_n];
+        if (node->type == GGML_TYPE_Q16_SA && qinfo->name[0] != '\0') {
+            GGML_ASSERT(node->op == GGML_OP_MUL_MAT); // || node->op == GGML_OP_RMS_NORM);
+            const int qk = QK16_SA;
+            const int64_t n = ggml_nelements(node);
+            const int nb = n / qk;
+            assert(n % qk == 0);
+            block_q16_SA* dst_y = (block_q16_SA*)(node->data);
+            for (int i = 0; i < nb; i++) {
+                dst_y[i].scale = GGML_FP32_TO_FP16(qinfo->scale);
+                dst_y[i].zero_point = qinfo->zero_point;
+                // GGML_LOG_INFO("%s: %s, scale: %f, zp: %d\n", __func__, node->name, qinfo->scale, qinfo->zero_point);
+            }
+        }
         ggml_compute_forward(&params, node);
 
         if (state->ith == 0 && cplan->abort_callback &&
