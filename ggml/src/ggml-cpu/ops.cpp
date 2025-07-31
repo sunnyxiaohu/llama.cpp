@@ -1,5 +1,6 @@
 #include "ops.h"
-
+#define GGML_COMMON_DECL_C
+#include "ggml-common.h"
 #include "ggml-cpu.h"
 #include "ggml-impl.h"
 #include "binary-ops.h"
@@ -712,6 +713,9 @@ static void ggml_compute_forward_dup_f32(
                         id += rs * (ne01 - ir1);
                     }
                 }
+            } else if (dst->type == GGML_TYPE_Q16_SA) {
+                ggml_from_float_t const quantize_row_q = ggml_get_type_traits_cpu(dst->type)->from_float;
+                quantize_row_q((float *) (char *) src0->data, (char *)dst->data, ne00*ne01*ne02*ne03);
             } else if (ggml_get_type_traits_cpu(dst->type)->from_float) {
                 ggml_from_float_t const quantize_row_q = ggml_get_type_traits_cpu(dst->type)->from_float;
 
@@ -3315,6 +3319,214 @@ static void ggml_compute_forward_rms_norm_f32(
     }
 }
 
+// 计算整数平方根 ⌊√n⌋
+static uint32_t integer_sqrt(uint32_t n) {
+    if (n == 0) return 0;
+
+    // 计算二进制位数并初始化
+    int bits = 0;
+    uint32_t temp = n;
+    while (temp != 0) {
+        bits++;
+        temp >>= 1;
+    }
+
+    // x₀ = 2^⌈bits/2⌉
+    uint32_t x = 1U << ((bits + 1) / 2); // ⌈bits/2⌉ = (bits+1)/2
+
+    // 牛顿迭代
+    while (true) {
+        uint32_t next_x = (x + n/x) / 2; // 整数除法
+        if (next_x >= x) { // 收敛检测
+            return x;
+        }
+        x = next_x;
+    }
+}
+
+static void ggml_compute_forward_rms_norm_q(
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
+    // Ref: Ibert: https://github.com/huggingface/transformers/blob/main/src/transformers/models/ibert/quant_modules.py
+    const ggml_tensor * src0 = dst->src[0];
+    const ggml_tensor * src1 = dst->src[1];  // gamma 参数
+
+    GGML_TENSOR_BINARY_OP_LOCALS
+
+    GGML_ASSERT(ggml_are_same_shape(src0, dst));
+    GGML_ASSERT(src0->type == GGML_TYPE_Q16_SA);
+    GGML_ASSERT(src1->type == GGML_TYPE_Q16_SA);
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    float eps;
+    memcpy(&eps, dst->op_params, sizeof(float));
+    GGML_ASSERT(eps >= 0.0f);
+
+    // 常数和块大小
+    const int qk = QK16_SA;
+    const int nb = ne00 / qk;
+    GGML_ASSERT(ne00 % qk == 0); // 确保维度对齐
+
+    // 定点运算参数
+    const int shift_bits = 0; //24;   // 定点缩放位宽, TDL：动态调整shift_bits??
+    const int32_t scale_factor = 1LL << shift_bits;
+    const int64_t scale_sq = scale_factor * scale_factor;
+    const int32_t scale_factor1 = 1LL << 16; // 用于计算定点除法, sqrt的最大值为2^(2^15-1) < 2^16
+    const int64_t epsilon_int = static_cast<int64_t>(eps * scale_sq);
+
+    for (int64_t i03 = 0; i03 < ne03; i03++) {
+        for (int64_t i02 = 0; i02 < ne02; i02++) {
+            for (int64_t i01 = ith; i01 < ne01; i01 += nth) {
+
+                // 输入和输出块指针
+                const block_q16_SA * block_input =
+                    (block_q16_SA *) ((char *) src0->data + i01*nb01 + i02*nb02 + i03*nb03);
+
+                const block_q16_SA * block_src1 = (block_q16_SA *) (char *) src1->data;
+
+                block_q16_SA * block_output =
+                    (block_q16_SA *) ((char *) dst->data + i01*nb1 + i02*nb2 + i03*nb3);
+
+                // 1. 计算整行平方和（使用64位整数）
+                // val的最大值为2x(2^15-1),
+                // sum_sq的范围ne00 * (2x(2^15-1))^2 约为 ne00 * 2^32, 以典型的最大值4096为例，为2^44，在int64_t范围内
+                int64_t sum_sq = 0; // 如果不支持int64_t，那就只能调大scale_factor
+                const float in_scale = GGML_FP16_TO_FP32(block_input[0].scale);
+                const int16_t in_zp = block_input[0].zero_point;
+                for (int ib = 0; ib < nb; ib++) {
+                    for (int j = 0; j < qk; j++) {
+                        // 去零点并缩放
+                        int32_t val = (static_cast<int32_t>(block_input[ib].qs[j]) - in_zp) / scale_factor;
+                        // 平方值
+                        int64_t sq = static_cast<int64_t>(val) * val;
+                        sum_sq += sq;
+                    }
+                }
+
+                // 添加 epsilon, 有了下面的sqrt=0的特例处理，这里不要应该也行?
+                if (in_scale != 0) {
+                    sum_sq += static_cast<int64_t>(epsilon_int / in_scale / in_scale);
+                }
+
+                // 2. 计算归一化因子 - 定点倒数平方根
+                // mean_sq的最大值2^32，用uint32_t可以表示, sqrt的最大值为2x(2^15-1), 可以用int32_t表示
+                uint32_t mean_sq = static_cast<uint32_t>(sum_sq / ne00); // TDL: ne00较大时误差可能较大，放在后面来补偿
+                int32_t sqrt = integer_sqrt(mean_sq);
+                if (sqrt == 0) {
+                    sqrt = 1;
+                }
+                // 补偿ne00和倒数计算
+                // float scale_factor2 = sqrtf(ne00) / scale_factor1 / 2;
+                float scale_factor2 = 1.0f / (scale_factor1 / 2);
+
+                // 3. 处理每个块
+                const float gamma_scale = GGML_FP16_TO_FP32(block_src1[0].scale);
+                const int16_t gamma_zp = block_src1[0].zero_point;
+                const float out_scale = GGML_FP16_TO_FP32(block_output[0].scale);
+                const int16_t out_zp = block_output[0].zero_point;
+                for (int ib = 0; ib < nb; ib++) {
+                    // 4. 处理每个元素
+                    for (int j = 0; j < qk; j++) {
+                        const int v0 = static_cast<int32_t>(block_input[ib].qs[j])  - in_zp;
+                        // 抵消掉上面的scale_facotr，并引入scale_facotr1来算除法，尽可能保持精度
+                        // v0的最大值为2x(2^15-1), product0的最大值为2x(2^15-1)x2^16/2 < 2^32-1 可以用int64_t来表示
+                        const int64_t product0 = static_cast<int64_t>(v0) * (scale_factor1 / (sqrt * scale_factor)) / 2;
+                        // gamma0的最大值为2x(2^15-1), product0可以用int64_t来表示
+                        const int gamma0 = block_src1[ib].qs[j]  - gamma_zp;
+
+                        // y0的最大值小于 2^48，可以用int64来表示
+                        int64_t y0 = product0 * gamma0;
+                        y0 = static_cast<int64_t>(y0 * (gamma_scale * scale_factor2 / out_scale));
+                        y0 = y0 + out_zp;
+
+                        // 钳制到 int16 范围
+                        y0 = std::max<int64_t>(INT16_MIN, std::min<int64_t>(INT16_MAX, y0));
+                        block_output[ib].qs[j] = static_cast<int16_t>(y0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void ggml_compute_forward_rms_norm_q_fp32(
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
+    // Ref: Ibert: https://github.com/huggingface/transformers/blob/main/src/transformers/models/ibert/quant_modules.py
+    const ggml_tensor * src0 = dst->src[0];
+    const ggml_tensor * src1 = dst->src[1];  // gamma 参数
+
+    GGML_TENSOR_BINARY_OP_LOCALS
+
+    GGML_ASSERT(ggml_are_same_shape(src0, dst));
+    GGML_ASSERT(src0->type == GGML_TYPE_Q16_SA);
+    GGML_ASSERT(src1->type == GGML_TYPE_Q16_SA);
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    float eps;
+    memcpy(&eps, dst->op_params, sizeof(float));
+    GGML_ASSERT(eps >= 0.0f);
+
+    // 常数和块大小
+    const int qk = QK16_SA;
+    const int nb = ne00 / qk;
+    GGML_ASSERT(ne00 % qk == 0); // 确保维度对齐
+
+    for (int64_t i03 = 0; i03 < ne03; i03++) {
+        for (int64_t i02 = 0; i02 < ne02; i02++) {
+            for (int64_t i01 = ith; i01 < ne01; i01 += nth) {
+
+                // 输入和输出块指针
+                const block_q16_SA * block_input =
+                    (block_q16_SA *) ((char *) src0->data + i01*nb01 + i02*nb02 + i03*nb03);
+
+                const block_q16_SA * block_src1 = (block_q16_SA *) (char *) src1->data;
+
+                block_q16_SA * block_output =
+                    (block_q16_SA *) ((char *) dst->data + i01*nb1 + i02*nb2 + i03*nb3);
+
+                // 1. 计算整行平方和
+                float sum_sq = 0;
+                const int16_t in_zp = block_input[0].zero_point;
+                const float in_scale = GGML_FP16_TO_FP32(block_input[0].scale);
+                for (int ib = 0; ib < nb; ib++) {
+                    for (int j = 0; j < qk; j++) {
+                        // 去零点并缩放
+                        float val = in_scale * (static_cast<int32_t>(block_input[ib].qs[j]) - in_zp);
+                        // 平方值
+                        float sq = val * val;  // static_cast<int64_t>(val) * val;
+                        sum_sq += sq;
+                    }
+                }
+
+                float sqrt1 = sqrt(sum_sq / ne00 + eps);
+
+                // 3. 处理每个块
+                const float gamma_scale = GGML_FP16_TO_FP32(block_src1[0].scale);
+                const int16_t gamma_zp = block_src1[0].zero_point;
+                const float out_scale = GGML_FP16_TO_FP32(block_output[0].scale);
+                const int16_t out_zp = block_output[0].zero_point;
+                for (int ib = 0; ib < nb; ib++) {
+                    // 4. 处理每个元素
+                    for (int j = 0; j < qk; j++) {
+                        const int v0 = static_cast<int32_t>(block_input[ib].qs[j])  - in_zp;
+                        const int gamma0 = block_src1[ib].qs[j]  - gamma_zp;
+                        float y0_ = in_scale * v0 * gamma_scale * gamma0 / sqrt1;
+                        int64_t y0 = static_cast<int64_t>(y0_ / out_scale + out_zp + 0.5);
+                        // 钳制到 int16 范围
+                        y0 = std::max<int64_t>(INT16_MIN, std::min<int64_t>(INT16_MAX, y0));
+                        block_output[ib].qs[j] = static_cast<int16_t>(y0);
+                    }
+                }
+            }
+        }
+    }
+}
+
 void ggml_compute_forward_rms_norm(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
@@ -3325,6 +3537,10 @@ void ggml_compute_forward_rms_norm(
         case GGML_TYPE_F32:
             {
                 ggml_compute_forward_rms_norm_f32(params, dst);
+            } break;
+        case GGML_TYPE_Q16_SA:
+            {
+                ggml_compute_forward_rms_norm_q(params, dst);
             } break;
         default:
             {

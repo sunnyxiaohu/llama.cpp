@@ -2687,6 +2687,29 @@ struct ggml_tensor * ggml_rms_norm(
     return ggml_rms_norm_impl(ctx, a, eps, false);
 }
 
+struct ggml_tensor * ggml_rms_norm_q(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,
+        struct ggml_tensor  * mw,
+        float                 eps) {
+    // struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne);
+    enum ggml_type tensor_type;
+    if (a->type == GGML_TYPE_Q16_SA) {
+        tensor_type = GGML_TYPE_Q16_SA;
+    } else {
+        tensor_type = GGML_TYPE_F32;
+    }
+    struct ggml_tensor * result = ggml_new_tensor(ctx, tensor_type, 4, a->ne);
+
+    ggml_set_op_params(result, &eps, sizeof(eps));
+
+    result->op     = GGML_OP_RMS_NORM;
+    result->src[0] = a;
+    result->src[1] = mw;
+
+    return result;
+}
+
 struct ggml_tensor * ggml_rms_norm_inplace(
         struct ggml_context * ctx,
         struct ggml_tensor  * a,
@@ -2796,7 +2819,14 @@ struct ggml_tensor * ggml_mul_mat(
     GGML_ASSERT(!ggml_is_transposed(a));
 
     const int64_t ne[4] = { a->ne[1], b->ne[1], b->ne[2], b->ne[3] };
-    struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne);
+    // struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne);
+    enum ggml_type tensor_type;
+    if (a->type == GGML_TYPE_Q4_SA || a->type == GGML_TYPE_Q16_SA) {
+        tensor_type = GGML_TYPE_Q16_SA;
+    } else {
+        tensor_type = GGML_TYPE_F32;
+    }
+    struct ggml_tensor * result = ggml_new_tensor(ctx, tensor_type, 4, ne);
 
     result->op     = GGML_OP_MUL_MAT;
     result->src[0] = a;
@@ -6218,27 +6248,36 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
         qinfo->name[0] = '\0';
         // 处理该节点激活的量化信息
         // TDL: 支持更多的op和类型
-        if (node->op == GGML_OP_MUL_MAT && node->type == GGML_TYPE_Q16_SA) {
-            // continue;
-            struct ggml_tensor * src0 = node->src[0];
-            if (src0->type != GGML_TYPE_Q4_SA) {
+        if (node->type == GGML_TYPE_Q16_SA) {
+            if (!(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM)) {
+                continue;
+            };
+            struct ggml_tensor * weight = NULL;
+            if (node->op == GGML_OP_MUL_MAT) {
+                weight = node->src[0];
+            } else {
+                weight = node->src[1];
+            }
+
+            if (!(weight->type == GGML_TYPE_Q4_SA || weight->type == GGML_TYPE_Q16_SA)){
                 continue;
             }
 
-            // 获取src0名称前缀
+            // 获取weight名称前缀
             const char *suffix = ".weight";
-            size_t name_len = strlen(src0->name);
+            size_t name_len = strlen(weight->name);
             size_t suffix_len = strlen(suffix);
+
             if (name_len <= suffix_len ||
-                strcmp(src0->name + name_len - suffix_len, suffix) != 0) {
+                strcmp(weight->name + name_len - suffix_len, suffix) != 0) {
                 continue;
             }
 
             char weight_prefix[name_len - suffix_len + 1];
-            strncpy(weight_prefix, src0->name, name_len - suffix_len);
+            strncpy(weight_prefix, weight->name, name_len - suffix_len);
             weight_prefix[name_len - suffix_len] = '\0';
             for (int j = 0; j < n_qinfos; j++) {
-                // 将src0的name和(graph->act_quant_info).name匹配起来，如果他们前缀一样，则认为是匹配成功。src0->name的后缀为'.weight'， (graph->act_quant_info).name的后缀为'input_act_fake_quant'
+                // 将weight的name和(graph->act_quant_info).name匹配起来，如果他们前缀一样，则认为是匹配成功。weight->name的后缀为'.weight'， (graph->act_quant_info).name的后缀为'input_act_fake_quant'
                 const char *quant_name = names[j];
                 const char *act_suffix = ".output_act_fake_quant";
                 size_t quant_name_len = strlen(quant_name);
@@ -6594,7 +6633,7 @@ size_t ggml_quantize_chunk(
         case GGML_TYPE_Q3_K:    result = quantize_q3_K(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case GGML_TYPE_Q4_K:    result = quantize_q4_K(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case GGML_TYPE_Q4_SA:   result = quantize_q4_SA(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, custom_qinfo); break;
-        case GGML_TYPE_Q16_SA:  result = quantize_q16_SA(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
+        case GGML_TYPE_Q16_SA:  result = quantize_q16_SA(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, custom_qinfo); break;
         case GGML_TYPE_Q5_K:    result = quantize_q5_K(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case GGML_TYPE_Q6_K:    result = quantize_q6_K(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;
         case GGML_TYPE_TQ1_0:   result = quantize_tq1_0(src + start, (char *) dst + start_row * row_size, nrows, n_per_row, imatrix); break;

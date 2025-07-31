@@ -1327,7 +1327,7 @@ static void ggml_compute_forward_mul_mat(
     //   compute by src0 rows
 
     // TODO: extract to "extra_op"
-
+#define GGML_USE_LLAMAFILE 0
 #if GGML_USE_LLAMAFILE
     // broadcast factors
     const int64_t r2 = ne12 / ne02;
@@ -2907,7 +2907,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         struct ggml_tensor * node = cgraph->nodes[node_n];
         struct ggml_quant_info * qinfo = &cgraph->act_quant_info[node_n];
         if (node->type == GGML_TYPE_Q16_SA && qinfo->name[0] != '\0') {
-            GGML_ASSERT(node->op == GGML_OP_MUL_MAT); // || node->op == GGML_OP_RMS_NORM);
+            GGML_ASSERT(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM);
             const int qk = QK16_SA;
             const int64_t n = ggml_nelements(node);
             const int nb = n / qk;

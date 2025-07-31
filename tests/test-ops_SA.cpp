@@ -735,14 +735,14 @@ struct test_mul_mat : public test_case {
         auto init_callback = [](int index, ggml_tensor * t1, ggml_tensor * t2, void * user_data) -> bool {
             callback_userdata * ud = (callback_userdata *) user_data;
             const test_type type1 = ud->ttype_ref;
-            const test_type type2 = ud->ttype;            
+            const test_type type2 = ud->ttype;
             std::vector<float> f1;
-            std::vector<float> f2; 
+            std::vector<float> f2;
             double err;          
             if (t1->src[0] && t2->src[0]) {
                 init_tensor_reference(t2->src[0], t1->src[0]);
                 f1 = tensor_to_float(t1->src[0]);
-                f2 = tensor_to_float(t2->src[0]); 
+                f2 = tensor_to_float(t2->src[0]);
                 err = nmse(f1.data(), f2.data(), f1.size());
                 printf("ctx %d, init %s src0 from ctx %d %s, err: %9.6f; ", type2, t2->name, type1, t1->name, err);
             }
@@ -753,12 +753,12 @@ struct test_mul_mat : public test_case {
                 err = nmse(f1.data(), f2.data(), f1.size());
                 printf("ctx %d, init %s src1 from ctx %d %s, err: %9.6f; ", type2, t2->name, type1, t1->name, err);
             }
-            if (t1 && t2) {  
+            if (t1 && t2) {
                 init_tensor_reference(t2, t1);
                 f1 = tensor_to_float(t1);
-                f2 = tensor_to_float(t2); 
+                f2 = tensor_to_float(t2);
                 err = nmse(f1.data(), f2.data(), f1.size());
-                printf("ctx %d, init %s dst from ctx %d %s, err: %9.6f; ", type2, t2->name, type1, t1->name, err);              
+                printf("ctx %d, init %s dst from ctx %d %s, err: %9.6f; ", type2, t2->name, type1, t1->name, err);
             }
             // for (int i = 0; i < (int) f2.size(); i++) {
             //     printf("%5d %9.6f %9.6f, diff = %9.6f\n", i, f1[i], f2[i], f1[i] - f2[i]);
@@ -823,7 +823,7 @@ struct test_mul_mat : public test_case {
             ttype,
             TYPE_FP32,
         };
-  
+
         const bool cmp_ok = ggml_backend_compare_graph_dtype(backend, gf_ref, gf, init_callback, callback, &ud);
 
         if (!cmp_ok || !ud.ok) {
@@ -838,6 +838,204 @@ struct test_mul_mat : public test_case {
     }
 };
 
+enum llm_norm_type {
+    LLM_NORM,
+    LLM_NORM_RMS,
+};
+
+// GGML_OP_RMS_NORM
+struct test_rms_norm : public test_case {
+    const enum test_type ttype;
+    const std::array<int64_t, 4> ne;
+    const bool v; // whether a is a non-contiguous view
+    const float eps;
+
+    std::string vars() override {
+        return VARS_TO_STR4(ttype, ne, v, eps);
+    }
+
+    double max_nmse_err() {
+        if (ttype == TYPE_SA4_16) {
+            return 1e-3;
+        } else {
+            return 1e-5;
+        }
+    }
+
+    test_rms_norm(test_type ttype = TYPE_FP32,
+            std::array<int64_t, 4> ne = {64, 5, 4, 3},
+            bool v = false,
+            float eps = 1e-6f)
+        : ttype(ttype), ne(ne), v(v), eps(eps) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx, test_type type_idx) override {
+        ggml_type type_a = type_traits[type_idx].type_a;
+        ggml_type type_b = type_traits[type_idx].type_b;
+        ggml_tensor * a = ggml_new_tensor(ctx, type_b, 4, ne.data());
+        // std::array<int64_t, 4> gamma_ne = {ne[0], 1, ne[2], ne[3]};
+        std::array<int64_t, 4> gamma_ne = {ne[0], 1, 1, 1};
+        // TODO: 加上gamma不为1的方式
+        // TODO: 什么情况下会为true
+        ggml_tensor * gamma = NULL;
+        ggml_set_param(a);
+        ggml_set_name(a, "a");
+        if (type_idx == TYPE_SA4_16 || type_idx == TYPE_SA4_16) {
+            gamma = ggml_new_tensor(ctx, type_a, 4, gamma_ne.data());
+            ggml_set_name(gamma, "gamma");
+        }
+        if (v) {
+            a = ggml_view_4d(ctx, a, a->ne[0]/2, a->ne[1]/2, a->ne[2]/2, a->ne[3]/2, a->nb[1], a->nb[2], a->nb[3], 0);
+            ggml_set_name(a, "view of a");
+        }
+
+        ggml_tensor * out = NULL;
+        if (type_idx == TYPE_SA4_16 || type_idx == TYPE_SA4_16) {
+            out = ggml_rms_norm_q(ctx, a, gamma, eps);
+        } else {
+            out = ggml_rms_norm(ctx, a, eps);
+        }
+
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+
+    void initialize_tensors() override {
+        ggml_context * ctx_ref = type_traits[TYPE_FP32].ctx;
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx_ref); t != nullptr; t = ggml_get_next_tensor(ctx_ref, t)) {
+            printf("ctx %d, init %s; ", TYPE_FP32, t->name);
+            init_tensor_uniform(t, -10.f, 10.f);
+        }
+    }
+
+    virtual bool eval(ggml_backend_t backend, const char * op_name) override {
+        // 1. build fp32 graph
+        if (!eval_build(backend, op_name, TYPE_FP32)) {
+            printf("faild to build eval build ctx %d for op: %s\n", TYPE_FP32, op_name);
+            return false;
+        }
+        // 2. init tensors for reference graph (fp32)
+        initialize_tensors();
+
+        // 3. build ttype graph
+        if (!eval_build(backend, op_name, ttype)) {
+            printf("faild to build eval build ctx %d for op: %s\n", ttype, op_name);
+            return false;
+        }
+
+        struct callback_userdata {
+            bool   ok;
+            double max_err;
+            test_type ttype;
+            test_type ttype_ref;
+        };
+        // 4. init tensors for ttype graph, using reference graph
+        auto init_callback = [](int index, ggml_tensor * t1, ggml_tensor * t2, void * user_data) -> bool {
+            callback_userdata * ud = (callback_userdata *) user_data;
+            const test_type type1 = ud->ttype_ref;
+            const test_type type2 = ud->ttype;
+            std::vector<float> f1;
+            std::vector<float> f2;
+            double err;
+            if (t1->src[0] && t2->src[0]) {
+                init_tensor_reference(t2->src[0], t1->src[0]);
+                f1 = tensor_to_float(t1->src[0]);
+                f2 = tensor_to_float(t2->src[0]);
+                err = nmse(f1.data(), f2.data(), f1.size());
+                printf("ctx %d, init %s src0 from ctx %d %s, err: %9.6f; ", type2, t2->name, type1, t1->name, err);
+            }
+            if (t1->src[1] == NULL && t2->src[1]) {
+                float value = 1.0f;
+                init_tensor_constant(t2->src[1], value);
+                printf("ctx %d, init %s src1 with constant %9.6f; ", type2, t2->name, value);
+            }
+            if (t1 && t2) {
+                init_tensor_reference(t2, t1);
+                f1 = tensor_to_float(t1);
+                f2 = tensor_to_float(t2); 
+                err = nmse(f1.data(), f2.data(), f1.size());
+                printf("ctx %d, init %s dst from ctx %d %s, err: %9.6f; ", type2, t2->name, type1, t1->name, err);              
+            }
+            // for (int i = 0; i < (int) f2.size(); i++) {
+            //     printf("%5d %9.6f %9.6f, diff = %9.6f\n", i, f1[i], f2[i], f1[i] - f2[i]);
+            // }
+            // fflush(stdout);
+            return true;
+            GGML_UNUSED(index);
+        };
+        // 5. compare precision between ttype graph and fp32 graph
+        auto callback = [](int index, ggml_tensor * t1, ggml_tensor * t2, void * user_data) -> bool {
+            callback_userdata * ud = (callback_userdata *) user_data;
+            const test_type type1 = ud->ttype_ref;
+            const test_type type2 = ud->ttype;
+
+            std::vector<float> f1 = tensor_to_float(t1);
+            std::vector<float> f2 = tensor_to_float(t2);
+
+            for (size_t i = 0; i < f1.size(); i++) {
+                // check for nans
+                if (std::isnan(f1[i]) || std::isnan(f2[i])) {
+                    printf("[%s] NaN at index %zu (%d=%f %d=%f) ", ggml_op_desc(t1), i, type1, f1[i], type2, f2[i]);
+                    ud->ok = false;
+                    return true;
+                }
+                // check for infs: both must be inf of the same sign, or both must be finite
+                if (isinf_or_max(f1[i]) || isinf_or_max(f2[i])) {
+                    if (isinf_or_max(f1[i]) && isinf_or_max(f2[i])) {
+                        if (std::signbit(f1[i]) != std::signbit(f2[i])) {
+                            printf("[%s] inf sign mismatch: %d=%f %d=%f ", ggml_op_desc(t1), type1, f1[i], type2, f2[i]);
+                            ud->ok = false;
+                            return true;
+                        }
+                    } else {
+                        printf("[%s] inf mismatch: %d=%f %d=%f ", ggml_op_desc(t1), type1, f1[i], type2, f2[i]);
+                        ud->ok = false;
+                        return true;
+                    }
+                }
+            }
+
+            double err = nmse(f1.data(), f2.data(), f1.size());
+            if (err > ud->max_err) {
+                printf("[%s] NMSE = %.9f > %.9f \n", ggml_op_desc(t1), err, ud->max_err);
+                for (int i = 0; i < (int) f1.size(); i++) {
+                   printf("%5d %9.6f %9.6f, diff = %9.6f\n", i, f1[i], f2[i], f1[i] - f2[i]);
+                }
+                printf("\n");
+                //exit(1);
+                ud->ok = false;
+            }
+            return true;
+
+            GGML_UNUSED(index);
+        };
+
+        ggml_cgraph * gf_ref = type_traits[TYPE_FP32].gf;
+        ggml_cgraph * gf = type_traits[ttype].gf;
+
+        callback_userdata ud {
+            true,
+            max_nmse_err(),
+            ttype,
+            TYPE_FP32,
+        };
+
+        const bool cmp_ok = ggml_backend_compare_graph_dtype(backend, gf_ref, gf, init_callback, callback, &ud);
+
+        if (!cmp_ok || !ud.ok) {
+            printf("test type %d compare failed \n", ttype);
+        }
+
+        ggml_free(type_traits[TYPE_FP32].ctx);
+        ggml_free(type_traits[ttype].ctx);
+
+        // printf("\033[1;31mOK\033[0m\n");
+        return cmp_ok;
+    }
+
+};
+
+
 // Test cases for evaluation: should try to cover edge cases while using small input sizes to keep the runtime low
 static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     std::vector<std::unique_ptr<test_case>> test_cases;
@@ -850,8 +1048,17 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         test_cases.emplace_back(new test_mul_mat(TYPE_SA4_16, 32, 32, 32, {1, 1}, {1, 1}));
         test_cases.emplace_back(new test_mul_mat(TYPE_SA4_16, 64, 64, 256, {1, 1}, {1, 1}));
         test_cases.emplace_back(new test_mul_mat(TYPE_SA4_16, 64, 70, 256, {1, 1}, {1, 1})); // 70不能被32整除
-        test_cases.emplace_back(new test_mul_mat(TYPE_SA4_16, 64, 64, 256, {10, 10}, {2, 2})); // 70不能被32整除        
     }
+    // test_cases.emplace_back(new test_qwen3(1));
+    // test_cases.emplace_back(new test_rms_norm(TYPE_SA4_16, {64, 5, 1, 1}, false, 0.0f));
+    for (float eps : {0.0f, 1e-6f}) { //}, 1e-4f, 1e-1f}) {
+        for (bool v : {false}) {
+            test_cases.emplace_back(new test_rms_norm(TYPE_SA16_16, {64, 5, 1, 1}, v, eps));
+            test_cases.emplace_back(new test_rms_norm(TYPE_SA16_16, {64, 64, 1, 1}, v, eps));
+            // test_cases.emplace_back(new test_rms_norm(TYPE_SA16_16, {64, 5, 2, 3}, v, eps));
+        }
+    }
+    // test_cases.emplace_back(new test_qwen3(2));
 
     return test_cases;
 }

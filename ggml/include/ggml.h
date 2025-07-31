@@ -218,14 +218,14 @@
 #define GGML_MAX_DIMS           4
 #define GGML_MAX_PARAMS         2048
 #define GGML_MAX_SRC            10
-#define GGML_MAX_N_THREADS      512
+#define GGML_MAX_N_THREADS      1 // 512
 #define GGML_MAX_OP_PARAMS      64
 
 #ifndef GGML_MAX_NAME
 #   define GGML_MAX_NAME        64
 #endif
 
-#define GGML_DEFAULT_N_THREADS  4
+#define GGML_DEFAULT_N_THREADS  1 // 4
 #define GGML_DEFAULT_GRAPH_SIZE 2048
 
 #if UINTPTR_MAX == 0xFFFFFFFF
@@ -1102,6 +1102,12 @@ extern "C" {
     GGML_API struct ggml_tensor * ggml_rms_norm(
             struct ggml_context * ctx,
             struct ggml_tensor  * a,
+            float                 eps);
+
+    GGML_API struct ggml_tensor * ggml_rms_norm_q(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * a,
+            struct ggml_tensor  * mw,
             float                 eps);
 
     GGML_API struct ggml_tensor * ggml_rms_norm_inplace(

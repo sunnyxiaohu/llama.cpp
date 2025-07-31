@@ -418,7 +418,7 @@ static ggml_type llama_tensor_get_type(quantize_state_impl & qs, ggml_type new_t
 }
 
 static size_t llama_tensor_quantize_impl(enum ggml_type new_type, const float * f32_data, void * new_data, const int64_t chunk_size, int64_t nrows, int64_t n_per_row, const float * imatrix, const float * custom_qinfo, std::vector<std::thread> & workers, const int nthread) {
-    if (nthread < 2 || new_type == GGML_TYPE_Q16_SA) {
+    if (nthread < 2 || new_type == GGML_TYPE_Q16_SA || new_type == GGML_TYPE_Q4_SA) {
         // single-thread
         size_t new_size = ggml_quantize_chunk(new_type, f32_data, new_data, 0, nrows, n_per_row, imatrix, custom_qinfo);
         if (!ggml_validate_row_data(new_type, new_data, new_size)) {
@@ -764,10 +764,19 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         bool quantize = name.rfind("weight") == name.size() - 6; // ends with 'weight'?
 
         // quantize only 2D and 3D tensors (experts)
-        quantize &= (ggml_n_dims(tensor) >= 2);
+        quantize &= (ggml_n_dims(tensor) >= 2)  || default_type == GGML_TYPE_Q4_SA;
 
         // do not quantize norm tensors
-        quantize &= name.find("_norm.weight") == std::string::npos;
+        // quantize &= name.find("_norm.weight") == std::string::npos;
+        quantize &= name.find("_norm.weight") == std::string::npos || default_type == GGML_TYPE_Q4_SA;
+        // if (name.find("_norm.weight") != std::string::npos) {
+        //     // only quantize blk.0.attn_k_norm.weight
+        //     // quantize &= (name.find("blk.0.attn_norm.weight") != std::string::npos);  // not ok
+        //     quantize &= (name.find("blk.0.attn_k_norm.weight") != std::string::npos);  // not ok
+        //     // quantize &= (name.find("blk.0.attn_q_norm.weight") != std::string::npos);  // not ok
+        //     // quantize &= (name.find("blk.0.attn_k_norm.weight") != std::string::npos || name.find("blk.1.attn_k_norm.weight") != std::string::npos); // not ok.
+        //     // quantize &= (name.find("blk.0.attn_k_norm.weight") != std::string::npos || name.find("blk.0.attn_q_norm.weight") != std::string::npos); // not ok
+        // }
 
         quantize &= params->quantize_output_tensor || name != "output.weight";
         quantize &= !params->only_copy;
@@ -812,7 +821,8 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
             new_type = default_type;
 
             // get more optimal quantization type based on the tensor shape, layer, etc.
-            if (!params->pure && ggml_is_quantized(default_type)) {
+            if (new_type != GGML_TYPE_Q4_SA && !params->pure && ggml_is_quantized(default_type)) {
+            //  if (!params->pure && ggml_is_quantized(default_type)) {
                 new_type = llama_tensor_get_type(qs, new_type, tensor, ftype);
                 // unless the user specifies a type
                 if (params->tensor_types) {
@@ -828,6 +838,9 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                         }
                     }
                 }
+            }
+            if (new_type == GGML_TYPE_Q4_SA && name.find("_norm.weight") != std::string::npos) {
+                new_type = GGML_TYPE_Q16_SA;
             }
 
             if (params->token_embedding_type < GGML_TYPE_COUNT && strcmp(tensor->name, "token_embd.weight") == 0) {
@@ -874,28 +887,28 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 }
             }
             const float * custom_qinfo = nullptr;
-            // if (custom_qinfo_data) {
-            //     auto it = custom_qinfo_data->find(tensor->name);
-            //     if (it == custom_qinfo_data->end()) {
-            //         LLAMA_LOG_INFO("\n====== %s: did not find qinfo for %s\n", __func__, tensor->name);
-            //     } else {
-            //         if (it->second.size() == (size_t)tensor->ne[0]*tensor->ne[2]*2) {
-            //             custom_qinfo = it->second.data();
-            //         } else {
-            //             LLAMA_LOG_INFO("\n====== %s: custom_qinfo size %d is different from 2 x tensor size %d for %s\n", __func__,
-            //                     int(it->second.size()), int(tensor->ne[0]*tensor->ne[2]), tensor->name);
+            if (custom_qinfo_data) {
+                auto it = custom_qinfo_data->find(tensor->name);
+                if (it == custom_qinfo_data->end()) {
+                    LLAMA_LOG_INFO("\n====== %s: did not find qinfo for %s\n", __func__, tensor->name);
+                } else {
+                    if (it->second.size() == (size_t)tensor->ne[1]*2) {
+                        custom_qinfo = it->second.data();
+                    } else {
+                        LLAMA_LOG_INFO("\n====== %s: custom_qinfo size %d is different from 2x tensor size %d for %s\n", __func__,
+                                int(it->second.size()), int(tensor->ne[1])*2, tensor->name);
 
-            //             // this can happen when quantizing an old mixtral model with split tensors with a new incompatible custom_qinfo
-            //             // this is a significant error and it may be good idea to abort the process if this happens,
-            //             // since many people will miss the error and not realize that most of the model is being quantized without an custom_qinfo
-            //             // tok_embd should be ignored in this case, since it always causes this warning
-            //             if (name != tn(LLM_TENSOR_TOKEN_EMBD, "weight")) {
-            //                 throw std::runtime_error(format("custom_qinfo size %d is different from tensor size %d for %s",
-            //                         int(it->second.size()), int(tensor->ne[0]*tensor->ne[2]), tensor->name));
-            //             }
-            //         }
-            //     }
-            // }
+                        // this can happen when quantizing an old mixtral model with split tensors with a new incompatible custom_qinfo
+                        // this is a significant error and it may be good idea to abort the process if this happens,
+                        // since many people will miss the error and not realize that most of the model is being quantized without an custom_qinfo
+                        // tok_embd should be ignored in this case, since it always causes this warning
+                        // if (name != tn(LLM_TENSOR_TOKEN_EMBD, "weight")) {
+                        //     throw std::runtime_error(format("custom_qinfo size %d is different from tensor size %d for %s",
+                        //             int(it->second.size()), int(tensor->ne[1]), tensor->name));
+                        // }
+                    }
+                }
+            }
             if ((new_type == GGML_TYPE_IQ2_XXS ||
                  new_type == GGML_TYPE_IQ2_XS  ||
                  new_type == GGML_TYPE_IQ2_S   ||
@@ -908,7 +921,11 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 LLAMA_LOG_ERROR("============================================================\n\n");
                 throw std::runtime_error(format("Missing importance matrix for tensor %s in a very low-bit quantization", tensor->name));
             }
-
+            // if ((new_type == GGML_TYPE_Q4_SA) && !custom_qinfo) {
+            //     LLAMA_LOG_ERROR("\n\n============================================================\n");
+            //     LLAMA_LOG_ERROR("Missing custom qinfo for tensor %s in a custom sa quantization\n", tensor->name);
+            //     throw std::runtime_error(format("Missing custom qinfo for tensor %s in a custom sa quantization\n", tensor->name));
+            // }
             float * f32_data;
 
             if (tensor->type == GGML_TYPE_F32) {

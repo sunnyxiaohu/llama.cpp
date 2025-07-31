@@ -284,10 +284,13 @@ class ModelBase:
             idx = 0
             for new_name, data_torch in (self.modify_tensors(data_torch, name, bid)):
                 if isinstance(qinfo['scale'], list):
-                    new_custom_qinfo["qinfos"][new_name] = [s[0] for s in qinfo['scale']]
-                    assert len(new_custom_qinfo["qinfos"][new_name]) == data_torch.shape[0], f'Shape MissMatch for {new_name}: {len(new_custom_qinfo["qinfos"][new_name])} vs {data_torch.shape[0]}'
+                    qsz = []
+                    for sz in zip(qinfo['scale'], qinfo['zero_point']):
+                        qsz.extend([sz[0][0], float(sz[1][0])])
+                    new_custom_qinfo["qinfos"][new_name] = qsz
+                    assert len(new_custom_qinfo["qinfos"][new_name]) == 2 * data_torch.shape[0], f'Shape MissMatch for {new_name}: {len(new_custom_qinfo["qinfos"][new_name])} vs {data_torch.shape[0]}'
                 else:
-                    new_custom_qinfo["qinfos"][new_name] = qinfo['scale']
+                    new_custom_qinfo["qinfos"][new_name] = [qinfo['scale'], float(qinfo['zero_point'])]
                 idx += 1
             if idx != 1:
                 logger.warning(f'{mod_name} has {idx} new_names')
