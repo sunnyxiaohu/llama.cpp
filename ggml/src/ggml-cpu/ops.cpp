@@ -3370,11 +3370,7 @@ static void ggml_compute_forward_rms_norm_q(
     GGML_ASSERT(ne00 % qk == 0); // 确保维度对齐
 
     // 定点运算参数
-    const int shift_bits = 0; //24;   // 定点缩放位宽, TDL：动态调整shift_bits??
-    const int32_t scale_factor = 1LL << shift_bits;
-    const int64_t scale_sq = scale_factor * scale_factor;
-    const int32_t scale_factor1 = 1LL << 16; // 用于计算定点除法, sqrt的最大值为2^(2^15-1) < 2^16
-    const int64_t epsilon_int = static_cast<int64_t>(eps * scale_sq);
+    const int32_t scale_factor1 = 1LL << 16; // 用于计算定点除法, sqrt的最大值为(2^16-1) < 2^16
 
     for (int64_t i03 = 0; i03 < ne03; i03++) {
         for (int64_t i02 = 0; i02 < ne02; i02++) {
@@ -3390,28 +3386,23 @@ static void ggml_compute_forward_rms_norm_q(
                     (block_q16_SA *) ((char *) dst->data + i01*nb1 + i02*nb2 + i03*nb3);
 
                 // 1. 计算整行平方和（使用64位整数）
-                // val的最大值为2x(2^15-1),
-                // sum_sq的范围ne00 * (2x(2^15-1))^2 约为 ne00 * 2^32, 以典型的最大值4096为例，为2^44，在int64_t范围内
+                // val的最大值为2x(2^16-1),范围[-2^16+1, 2^16-1]
+                // sum_sq的范围ne00 * (2^16-1)^2 约为 ne00 * 2^32, 以典型的最大值4096为例，为2^44，在int64_t范围内
                 int64_t sum_sq = 0; // 如果不支持int64_t，那就只能调大scale_factor
                 const float in_scale = GGML_FP16_TO_FP32(block_input[0].scale);
                 const int16_t in_zp = block_input[0].zero_point;
                 for (int ib = 0; ib < nb; ib++) {
                     for (int j = 0; j < qk; j++) {
                         // 去零点并缩放
-                        int32_t val = (static_cast<int32_t>(block_input[ib].qs[j]) - in_zp) / scale_factor;
+                        int32_t val = (static_cast<int32_t>(block_input[ib].qs[j]) - in_zp);
                         // 平方值
                         int64_t sq = static_cast<int64_t>(val) * val;
                         sum_sq += sq;
                     }
                 }
 
-                // 添加 epsilon, 有了下面的sqrt=0的特例处理，这里不要应该也行?
-                if (in_scale != 0) {
-                    sum_sq += static_cast<int64_t>(epsilon_int / in_scale / in_scale);
-                }
-
                 // 2. 计算归一化因子 - 定点倒数平方根
-                // mean_sq的最大值2^32，用uint32_t可以表示, sqrt的最大值为2x(2^15-1), 可以用int32_t表示
+                // mean_sq的最大值2^32，用uint32_t可以表示, sqrt的最大值为2^16-1, 可以用int32_t表示
                 uint32_t mean_sq = static_cast<uint32_t>(sum_sq / ne00); // TDL: ne00较大时误差可能较大，放在后面来补偿
                 int32_t sqrt = integer_sqrt(mean_sq);
                 if (sqrt == 0) {
@@ -3426,19 +3417,24 @@ static void ggml_compute_forward_rms_norm_q(
                 const int16_t gamma_zp = block_src1[0].zero_point;
                 const float out_scale = GGML_FP16_TO_FP32(block_output[0].scale);
                 const int16_t out_zp = block_output[0].zero_point;
+                int exp_n;
+                // 用定点int32来存储浮点数
+                const float norm_factor0 = frexp(gamma_scale*scale_factor2/out_scale, &exp_n);
+                const int32_t fixed_factor0_i32 = static_cast<int32_t>(norm_factor0 * (1LL << 31) + 0.5f);
                 for (int ib = 0; ib < nb; ib++) {
                     // 4. 处理每个元素
                     for (int j = 0; j < qk; j++) {
                         const int v0 = static_cast<int32_t>(block_input[ib].qs[j])  - in_zp;
                         // 抵消掉上面的scale_facotr，并引入scale_facotr1来算除法，尽可能保持精度
-                        // v0的最大值为2x(2^15-1), product0的最大值为2x(2^15-1)x2^16/2 < 2^32-1 可以用int64_t来表示
-                        const int64_t product0 = static_cast<int64_t>(v0) * (scale_factor1 / (sqrt * scale_factor)) / 2;
+                        // v0的最范围: [-2^16+1, 2^16-1], product0的最大值为(2^16-1)x2^16/2 < 2^31-1 可以用int32_t来表示
+                        const int32_t product0 = v0 * (scale_factor1 / sqrt) / 2;
                         // gamma0的最大值为2x(2^15-1), product0可以用int64_t来表示
                         const int gamma0 = block_src1[ib].qs[j]  - gamma_zp;
 
                         // y0的最大值小于 2^48，可以用int64来表示
-                        int64_t y0 = product0 * gamma0;
-                        y0 = static_cast<int64_t>(y0 * (gamma_scale * scale_factor2 / out_scale));
+                        int64_t y0 = static_cast<int64_t>(product0) * gamma0;
+                        // y0 = static_cast<int64_t>(y0 * (gamma_scale * scale_factor2 / out_scale));
+                        y0 = (y0 * fixed_factor0_i32 + (1LL << (30 - exp_n))) >> (31 - exp_n);
                         y0 = y0 + out_zp;
 
                         // 钳制到 int16 范围
