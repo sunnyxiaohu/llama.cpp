@@ -3364,6 +3364,37 @@ static uint32_t integer_sqrt_bitwise_check(uint32_t n) {
     return result;
 }
 
+static uint32_t integer_sqrt_bitwise_check_v2(uint32_t n) {
+    if (n == 0) return 1;
+    uint32_t x = n;
+    uint32_t c = 0;
+    uint32_t d = 1<<30;
+    while(d>n){
+        d >>=2;
+    }
+    while(d!=0){
+        if(x>=c+d){
+            x -= c+d;
+            c = (c>>1)+d;
+        }
+        else{
+            c>>=1;
+        }
+        d>>=2;
+    }
+    return c;
+}
+
+static uint32_t integer_sqrt_official(uint32_t n) {
+    uint32_t temp,nHat=0,b=0x8000,bshift = 15;
+    do {
+        if(n >= (temp = (((nHat << 1) + b) << bshift--))) {
+            nHat += b;
+            n -= temp;
+            }
+        }   while (b >>=1);
+    return nHat;
+}
 static void ggml_compute_forward_rms_norm_q(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
@@ -3434,7 +3465,9 @@ static void ggml_compute_forward_rms_norm_q(
                 // mean_sq的最大值2^32，用uint32_t可以表示, sqrt的最大值为2x(2^15-1), 可以用int32_t表示
                 uint32_t mean_sq = static_cast<uint32_t>(sum_sq / ne00); // TDL: ne00较大时误差可能较大，放在后面来补偿
                 int32_t sqrt = integer_sqrt(mean_sq);
+                // int32_t sqrt = integer_sqrt_official(mean_sq);
                 // int32_t sqrt = integer_sqrt_bitwise_check(mean_sq);
+                // int32_t sqrt = integer_rsqrt_bitwise_check_v2(mean_sq);
                 if (sqrt == 0) {
                     sqrt = 1;
                 }
