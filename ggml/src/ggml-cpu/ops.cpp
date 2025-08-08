@@ -3395,6 +3395,7 @@ static uint32_t integer_sqrt_official(uint32_t n) {
         }   while (b >>=1);
     return nHat;
 }
+
 static void ggml_compute_forward_rms_norm_q(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
@@ -3466,8 +3467,8 @@ static void ggml_compute_forward_rms_norm_q(
                 const int16_t ne00_inv_exp_n = lut_data[ne00-ltu_min_value].exp;
                 uint32_t mean_sq = static_cast<uint32_t>((sum_sq*ne00_inv_i16 + (1LL << (14 - ne00_inv_exp_n))) >> (15 - ne00_inv_exp_n));
                 // uint32_t mean_sq = static_cast<uint32_t>(sum_sq / ne00);
-                int32_t sqrt = integer_sqrt(mean_sq);
-                // int32_t sqrt = integer_sqrt_official(mean_sq);
+                // int32_t sqrt = integer_sqrt(mean_sq);
+                int32_t sqrt = integer_sqrt_official(mean_sq);
                 // int32_t sqrt = integer_sqrt_bitwise_check(mean_sq);
                 // int32_t sqrt = integer_rsqrt_bitwise_check_v2(mean_sq);
                 if (sqrt == 0) {
