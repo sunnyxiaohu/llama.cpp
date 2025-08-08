@@ -4278,6 +4278,70 @@ bool llama_model::load_tensors(llama_model_loader & ml) {
     return true;
 }
 
+
+void llama_model::load_luts() {
+    ggml_backend_dev_t cur_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    ggml_backend_buffer_type_t cur_buft = ggml_backend_dev_buffer_type(cur_dev);
+
+    const size_t ctx_size = ggml_tensor_overhead();
+    ggml_init_params cparams = {
+        /*.mem_size   =*/ ctx_size,
+        /*.mem_buffer =*/ NULL,
+        /*.no_alloc   =*/ true,
+    };
+
+    ggml_context * ctx = ggml_init(cparams);
+    if (!ctx) {
+        throw std::runtime_error(format("failed to create ggml context"));
+    }
+    pimpl->ctxs.emplace_back(ctx); // 放在pimpl->ctxs用智能指针管理起来
+
+    const int ltu_min_value = 1;
+    const int ltu_max_value = 65536;
+    const int ltu_size = ltu_max_value - ltu_min_value + 1;
+    lut_cell_t ltu[ltu_size];
+    for (int x = ltu_min_value; x <= ltu_max_value; x++) {
+        // 计算准确的倒数
+        double inv = 1.0 / x;
+        // 分解尾数和指数
+        int exp_n;
+        double m0 = frexp(inv, &exp_n);
+        double scaled = m0 * (double)(1ULL << 15);
+        int16_t m16;
+        if (scaled < (double)INT16_MAX) {
+            m16 = (int16_t)llround(scaled);
+        } else {
+            m16 = INT16_MAX;
+        }
+        ltu[x - ltu_min_value] = {
+            /*.m16   =*/ m16,
+            /*.exp   =*/ (int16_t)exp_n
+        };
+    }
+
+    lut_inv = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, ltu_size*sizeof(lut_cell_t));
+    lut_inv->op_params[0] = ltu_min_value;
+    lut_inv->op_params[1] = ltu_max_value;
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, cur_buft);
+    if (buf == nullptr) {
+        throw std::runtime_error(format("unable to allocate %s buffer", ggml_backend_buft_name(cur_buft)));
+    }
+    pimpl->bufs.emplace_back(buf); // 放在pimpl->bufs用智能指针管理起来
+
+    ggml_backend_tensor_set(lut_inv, (void *)ltu, 0, ltu_size*sizeof(lut_cell_t));
+
+    // 验证
+    lut_cell_t* lut_data = (lut_cell_t*)lut_inv->data;
+    for (int x : {1, 2, 4}) {
+        lut_cell_t cell = lut_data[x - ltu_min_value];
+        // 重建倒数
+        int shift = 15 - cell.exp;
+        float result = (float)cell.m16 / (1LL << shift);
+        GGML_ASSERT(1.0f/x == result);
+    }
+
+}
+
 std::string llama_model::arch_name() const {
     return llm_arch_name(arch);
 }
@@ -7011,8 +7075,8 @@ struct llm_build_qwen3 : public llm_graph_context {
             ggml_tensor * inpSA = inpL;
 
             // norm
-            cur = build_norm(inpL,
-                    model.layers[il].attn_norm, NULL,
+            cur = build_norm_lut(inpL,
+                    model.layers[il].attn_norm, NULL, model.lut_inv,
                     LLM_NORM_RMS, il);
             cb(cur, "attn_norm", il);
 
@@ -7032,7 +7096,7 @@ struct llm_build_qwen3 : public llm_graph_context {
                 Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
                 Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
 
-                Qcur = build_norm(Qcur, model.layers[il].attn_q_norm, NULL, LLM_NORM_RMS, il);
+                Qcur = build_norm_lut(Qcur, model.layers[il].attn_q_norm, NULL, model.lut_inv, LLM_NORM_RMS, il);
                 cb(Qcur, "Qcur_normed", il);
 
                 Qcur = ggml_rope_ext(
@@ -7041,7 +7105,7 @@ struct llm_build_qwen3 : public llm_graph_context {
                         ext_factor, attn_factor, beta_fast, beta_slow
                         );
 
-                Kcur = build_norm(Kcur, model.layers[il].attn_k_norm, NULL, LLM_NORM_RMS, il);
+                Kcur = build_norm_lut(Kcur, model.layers[il].attn_k_norm, NULL, model.lut_inv, LLM_NORM_RMS, il);
                 cb(Kcur, "Kcur_normed", il);
 
                 Kcur = ggml_rope_ext(
@@ -7070,8 +7134,8 @@ struct llm_build_qwen3 : public llm_graph_context {
             cb(ffn_inp, "ffn_inp", il);
 
             // feed-forward network
-            cur = build_norm(ffn_inp,
-                    model.layers[il].ffn_norm, NULL,
+            cur = build_norm_lut(ffn_inp,
+                    model.layers[il].ffn_norm, NULL, model.lut_inv,
                     LLM_NORM_RMS, il);
             cb(cur, "ffn_norm", il);
 
@@ -7094,8 +7158,8 @@ struct llm_build_qwen3 : public llm_graph_context {
 
         cur = inpL;
 
-        cur = build_norm(cur,
-                model.output_norm, NULL,
+        cur = build_norm_lut(cur,
+                model.output_norm, NULL, model.lut_inv,
                 LLM_NORM_RMS, -1);
 
         cb(cur, "result_norm", -1);

@@ -1108,6 +1108,7 @@ extern "C" {
             struct ggml_context * ctx,
             struct ggml_tensor  * a,
             struct ggml_tensor  * mw,
+            struct ggml_tensor * lut,
             float                 eps);
 
     GGML_API struct ggml_tensor * ggml_rms_norm_inplace(
@@ -2214,6 +2215,11 @@ extern "C" {
     GGML_API struct ggml_threadpool_params ggml_threadpool_params_default(int n_threads);
     GGML_API void                          ggml_threadpool_params_init   (struct ggml_threadpool_params * p, int n_threads);
     GGML_API bool                          ggml_threadpool_params_match  (const struct ggml_threadpool_params * p0, const struct ggml_threadpool_params * p1);
+
+    typedef struct {
+        int16_t m16;    // 尾数因子 (M16)
+        int16_t exp;    // 归一化指数
+    } lut_cell_t;
 
 #ifdef  __cplusplus
 }

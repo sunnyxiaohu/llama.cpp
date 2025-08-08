@@ -2691,6 +2691,7 @@ struct ggml_tensor * ggml_rms_norm_q(
         struct ggml_context * ctx,
         struct ggml_tensor  * a,
         struct ggml_tensor  * mw,
+        struct ggml_tensor  * lut,
         float                 eps) {
     // struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne);
     enum ggml_type tensor_type;
@@ -2706,6 +2707,7 @@ struct ggml_tensor * ggml_rms_norm_q(
     result->op     = GGML_OP_RMS_NORM;
     result->src[0] = a;
     result->src[1] = mw;
+    result->src[2] = lut;
 
     return result;
 }

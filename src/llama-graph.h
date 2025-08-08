@@ -477,6 +477,14 @@ struct llm_graph_context {
            llm_norm_type   type,
                      int   il) const;
 
+    ggml_tensor * build_norm_lut(
+             ggml_tensor * cur,
+             ggml_tensor * mw,
+             ggml_tensor * mb,
+             ggml_tensor * lut,
+           llm_norm_type   type,
+                     int   il) const;
+
     ggml_tensor * build_ffn(
              ggml_tensor * cur,
              ggml_tensor * up,

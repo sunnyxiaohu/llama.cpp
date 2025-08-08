@@ -532,22 +532,22 @@ struct test_case {
 
     struct ggml_type_traits type_traits[TYPE_COUNT] = {
         [TYPE_FP32] = {
-            .ctx            = nullptr,
-            .gf             = nullptr,
-            .type_a         = GGML_TYPE_F32,
-            .type_b         = GGML_TYPE_F32,
+            /*.ctx            =*/ nullptr,
+            /*.gf             =*/ nullptr,
+            /*.type_a         =*/ GGML_TYPE_F32,
+            /*.type_b         =*/ GGML_TYPE_F32,
         },
         [TYPE_SA4_16] = {
-            .ctx            = nullptr,
-            .gf             = nullptr,
-            .type_a         = GGML_TYPE_Q4_SA,
-            .type_b         = GGML_TYPE_Q16_SA,
+            /*.ctx            =*/ nullptr,
+            /*.gf             =*/ nullptr,
+            /*.type_a         =*/ GGML_TYPE_Q4_SA,
+            /*.type_b         =*/ GGML_TYPE_Q16_SA,
         },    
         [TYPE_SA16_16] = {
-            .ctx            = nullptr,
-            .gf             = nullptr,
-            .type_a         = GGML_TYPE_Q16_SA,
-            .type_b         = GGML_TYPE_Q16_SA,
+            /*.ctx            =*/ nullptr,
+            /*.gf             =*/ nullptr,
+            /*.type_a         =*/ GGML_TYPE_Q16_SA,
+            /*.type_b         =*/ GGML_TYPE_Q16_SA,
         },
 
     }; // 0: fp32, 1: sa
@@ -890,7 +890,7 @@ struct test_rms_norm : public test_case {
 
         ggml_tensor * out = NULL;
         if (type_idx == TYPE_SA4_16 || type_idx == TYPE_SA4_16) {
-            out = ggml_rms_norm_q(ctx, a, gamma, eps);
+            out = ggml_rms_norm_q(ctx, a, gamma, NULL, eps); // TDL, build LUT
         } else {
             out = ggml_rms_norm(ctx, a, eps);
         }
