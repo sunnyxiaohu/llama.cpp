@@ -6052,6 +6052,8 @@ struct ggml_cgraph * ggml_new_graph_custom(struct ggml_context * ctx, size_t siz
     ggml_bitset_t * hash_used = incr_ptr_aligned(&p, ggml_bitset_size(hash_size) * sizeof(ggml_bitset_t), sizeof(ggml_bitset_t));
 
     struct ggml_quant_info* quant_info_ptr =      incr_ptr_aligned(&p, size * sizeof(struct ggml_quant_info), GGML_MEM_ALIGN);
+    // ensure activation quant info is zero-initialized to avoid reading garbage
+    memset(quant_info_ptr, 0, size * sizeof(struct ggml_quant_info));
 
     // check that we allocated the correct amount of memory
     assert(obj_size == (size_t)((char *)p - (char *)cgraph));

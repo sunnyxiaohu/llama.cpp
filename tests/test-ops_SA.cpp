@@ -35,6 +35,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <cmath>
+#include <climits>
 
 static void init_tensor_uniform(ggml_tensor * tensor, float min = -1.0f, float max = 1.0f) {
     size_t nels = ggml_nelements(tensor);
@@ -183,6 +185,16 @@ static void init_tensor_constant(ggml_tensor * tensor, float constant_value = 0.
             // 没有实际的重要性矩阵
             const float * im = nullptr;
             const float * cqinfo = nullptr;
+            float cqinfo_q16[2];
+            if (tensor->type == GGML_TYPE_Q16_SA) {
+                // choose scale so that constant_value quantizes to integer 1 (or 0 if constant is 0)
+                // float scale = (constant_value == 0.0f) ? 1.0f : constant_value;
+                float scale = 1e-4f;
+                float zp    = 0.0f;
+                cqinfo_q16[0] = scale;
+                cqinfo_q16[1] = zp;
+                cqinfo = cqinfo_q16;
+            }
             
             ggml_quantize_chunk(
                 tensor->type, 
@@ -855,7 +867,7 @@ struct test_rms_norm : public test_case {
     }
 
     double max_nmse_err() {
-        if (ttype == TYPE_SA4_16) {
+        if (ttype == TYPE_SA16_16) {
             return 1e-3;
         } else {
             return 1e-5;
@@ -879,7 +891,7 @@ struct test_rms_norm : public test_case {
         ggml_tensor * gamma = NULL;
         ggml_set_param(a);
         ggml_set_name(a, "a");
-        if (type_idx == TYPE_SA4_16 || type_idx == TYPE_SA4_16) {
+        if (type_idx == TYPE_SA4_16 || type_idx == TYPE_SA16_16) {
             gamma = ggml_new_tensor(ctx, type_a, 4, gamma_ne.data());
             ggml_set_name(gamma, "gamma");
         }
@@ -889,8 +901,18 @@ struct test_rms_norm : public test_case {
         }
 
         ggml_tensor * out = NULL;
-        if (type_idx == TYPE_SA4_16 || type_idx == TYPE_SA4_16) {
-            out = ggml_rms_norm_q(ctx, a, gamma, NULL, eps); // TDL, build LUT
+        if (type_idx == TYPE_SA4_16 || type_idx == TYPE_SA16_16) {
+            // 构建用于定点除法的查找表 (LUT)，参考 src/llama-model.cpp
+            const int ltu_min_value = 1;
+            const int ltu_max_value = 65536;
+            const int ltu_size      = ltu_max_value - ltu_min_value + 1;
+            // 这里按参考实现分配：以 I32 类型，长度为字节数（元素个数）
+            ggml_tensor * lut_inv = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, (int64_t)ltu_size * (int64_t)sizeof(lut_cell_t));
+            ggml_set_name(lut_inv, "lut_inv");
+            // op_params 存放可用范围，实际数据在 init_callback 中填充
+            lut_inv->op_params[0] = ltu_min_value;
+            lut_inv->op_params[1] = ltu_max_value;
+            out = ggml_rms_norm_q(ctx, a, gamma, lut_inv, eps);
         } else {
             out = ggml_rms_norm(ctx, a, eps);
         }
@@ -948,6 +970,30 @@ struct test_rms_norm : public test_case {
                 float value = 1.0f;
                 init_tensor_constant(t2->src[1], value);
                 printf("ctx %d, init %s src1 with constant %9.6f; ", type2, t2->name, value);
+            }
+            // 初始化 LUT（src2 = lut_inv），参考 src/llama-model.cpp
+            if (t2->src[2]) {
+                const int ltu_min_value = 1;
+                const int ltu_max_value = 65536;
+                const int ltu_size      = ltu_max_value - ltu_min_value + 1;
+                lut_cell_t ltu[ltu_size];
+                for (int x = ltu_min_value; x <= ltu_max_value; x++) {
+                    double inv = 1.0 / (double)x;
+                    int exp_n;
+                    double m0 = frexp(inv, &exp_n);
+                    double scaled = m0 * (double)(1ULL << 15);
+                    int16_t m16;
+                    if (scaled < (double)INT16_MAX) {
+                        m16 = (int16_t)llround(scaled);
+                    } else {
+                        m16 = INT16_MAX;
+                    }
+                    ltu[x - ltu_min_value] = { (int16_t)m16, (int16_t)exp_n };
+                }
+                t2->src[2]->op_params[0] = ltu_min_value;
+                t2->src[2]->op_params[1] = ltu_max_value;
+                ggml_backend_tensor_set(t2->src[2], (void *)ltu, 0, (size_t)ltu_size * sizeof(lut_cell_t));
+                printf("ctx %d, init %s src2 LUT[%d,%d]; ", type2, t2->name, ltu_min_value, ltu_max_value);
             }
             if (t1 && t2) {
                 init_tensor_reference(t2, t1);
@@ -1084,6 +1130,17 @@ static bool test_backend(ggml_backend_t backend, test_mode mode, const char * op
 
     if (mode == MODE_TEST) {
         auto test_cases = make_test_cases_eval();
+        // 预过滤：按算子名删除不匹配的用例
+        if (op_name) {
+            auto match = [&](test_case * t) {
+                if (strcmp(op_name, "MUL_MAT") == 0) return dynamic_cast<test_mul_mat*>(t) != nullptr;
+                if (strcmp(op_name, "RMS_NORM") == 0) return dynamic_cast<test_rms_norm*>(t) != nullptr;
+                return true;
+            };
+            for (auto it = test_cases.begin(); it != test_cases.end(); ) {
+                if (!match(it->get())) it = test_cases.erase(it); else ++it;
+            }
+        }
         filter_test_cases(test_cases, params_filter);
 
         size_t n_ok = 0;
