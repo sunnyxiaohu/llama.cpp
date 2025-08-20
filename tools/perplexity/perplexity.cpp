@@ -536,7 +536,7 @@ static results_perplexity perplexity(llama_context * ctx, const common_params & 
     // Example, we have a context window of 512, we will compute perplexity for each of the
     // last 256 tokens.  Then, we split the input up into context window size chunks to
     // process the entire prompt.
-    const int first = n_ctx/2;
+    const int first = 0; // n_ctx/2;
 
     for (int i = 0; i < n_chunk; i += n_seq) {
         const int start =     i * n_ctx;
@@ -1972,7 +1972,7 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
 int main(int argc, char ** argv) {
     common_params params;
 
-    params.n_ctx = 512;
+    params.n_ctx = 2048; // 512;
     params.escape = false;
 
     if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_PERPLEXITY)) {

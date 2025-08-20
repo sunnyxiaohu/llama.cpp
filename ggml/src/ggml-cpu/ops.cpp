@@ -3407,7 +3407,7 @@ static void ggml_compute_forward_rms_norm_q(
     GGML_TENSOR_BINARY_OP_LOCALS
 
     GGML_ASSERT(ggml_are_same_shape(src0, dst));
-    GGML_ASSERT(src0->type == GGML_TYPE_Q16_SA);
+    // GGML_ASSERT(src0->type == GGML_TYPE_Q16_SA);
     GGML_ASSERT(src1->type == GGML_TYPE_Q16_SA);
 
     const int ith = params->ith;
@@ -3426,6 +3426,25 @@ static void ggml_compute_forward_rms_norm_q(
     const int nb = ne00 / qk;
     GGML_ASSERT(ne00 % qk == 0); // 确保维度对齐
 
+    char * wdata = NULL;
+    const size_t nbw0 = ggml_type_size(GGML_TYPE_Q16_SA);
+    const size_t nbw1 = src0->type == GGML_TYPE_Q16_SA ? nb01 : ggml_row_size(GGML_TYPE_Q16_SA, ne00);
+    const size_t nbw2 = nbw1*ne01;
+    const size_t nbw3 = nbw2*ne02;
+    if (src0->type != GGML_TYPE_Q16_SA) {
+        wdata = (char *)params->wdata;
+        assert(params->wsize >= ne03*nbw3);
+        GGML_ASSERT(src0->type == GGML_TYPE_F32);
+        float src0_scale;
+        float src0_zp;
+        memcpy(&src0_scale, (float *) src0->op_params + 0, sizeof(float));
+        memcpy(&src0_zp, (float *) src0->op_params + 1, sizeof(float));
+        float custom_qinfo[] = {src0_scale, src0_zp};
+        size_t new_size = ggml_quantize_chunk(GGML_TYPE_Q16_SA, (float *)(char *)src0->data, wdata, 0, ne01*ne02*ne03, ne00, NULL, custom_qinfo);
+    } else {
+        wdata = (char *)src0->data;
+    }
+
     // 定点运算参数
     // const int32_t scale_factor1 = 1LL << 16; // 用于计算定点除法, sqrt的最大值为(2^16-1) < 2^16
 
@@ -3435,7 +3454,7 @@ static void ggml_compute_forward_rms_norm_q(
 
                 // 输入和输出块指针
                 const block_q16_SA * block_input =
-                    (block_q16_SA *) ((char *) src0->data + i01*nb01 + i02*nb02 + i03*nb03);
+                    (block_q16_SA *) ((char *) wdata + i01*nbw1 + i02*nbw2 + i03*nbw3);
 
                 const block_q16_SA * block_src1 = (block_q16_SA *) (char *) src1->data;
 
@@ -3746,9 +3765,7 @@ void ggml_compute_forward_rms_norm(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
 
-    const ggml_tensor * src0 = dst->src[0];
-
-    switch (src0->type) {
+    switch (dst->type) {
         case GGML_TYPE_F32:
             {
                 ggml_compute_forward_rms_norm_f32(params, dst);
