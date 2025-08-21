@@ -3009,8 +3009,10 @@ inline static int32_t ggml_int_exp_shift_i32(int32_t x_int, float scaling_factor
     GGML_ASSERT(n >= 0);
 
     // x_int = x_int + floor(x_int / 2) - floor(x_int / 16)
-    const int32_t x_half_floor      = ggml_floor_div_pow2_i32(x_int, 1);
-    const int32_t x_sixteenth_floor = ggml_floor_div_pow2_i32(x_int, 4);
+    // const int32_t x_half_floor      = ggml_floor_div_pow2_i32(x_int, 1);
+    // const int32_t x_sixteenth_floor = ggml_floor_div_pow2_i32(x_int, 4);
+    const int32_t x_half_floor      = x_int >>1;
+    const int32_t x_sixteenth_floor = x_int >>4;
     int32_t x_adj = x_int + x_half_floor - x_sixteenth_floor;
 
     // x0_int = floor(-1.0 / scaling_factor) < 0
@@ -3034,13 +3036,14 @@ inline static int32_t ggml_int_exp_shift_i32(int32_t x_int, float scaling_factor
     // exp_int * 2^(n - q)
     const int32_t k = n - q;
     int32_t exp_scaled;
-    if (k >= 0) {
-        exp_scaled = (k >= 31) ? 0 : (exp_int << k);
-    } else {
-        const int32_t shift = -k;
-        // exp_int >= 0，右移等价 floor(exp_int / 2^shift)
-        exp_scaled = exp_int >> shift;
-    }
+    // if (k >= 0) {
+    //     exp_scaled = (k >= 31) ? 0 : (exp_int << k);
+    // } else {
+    //     const int32_t shift = -k;
+    //     // exp_int >= 0，右移等价 floor(exp_int / 2^shift)
+    //     exp_scaled = exp_int >> shift;
+    // }
+    exp_scaled = exp_int << k;
 
     return exp_scaled;
 }
@@ -3081,11 +3084,21 @@ inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q1
     for (int ib = 0; ib < nb; ++ib) {
         for (int j = 0; j < qk; ++j) {
             const int32_t v = (int32_t) x[ib].qs[j] - (int32_t) in_zp;         // Q_x - Z_x
-            const int32_t v_submax = v - row_val_max;                          // Q = Q_x - Q_max
+            const int32_t v_submax_raw = v - row_val_max;                       // Q = Q_x - Q_max
+
+            // 自适应指数缩放 n，近似 2^n ≈ 1/Sx
+            int nexp = (int) llroundf(log2f(fmaxf(1e-12f, 1.0f / in_scale)));
+            if (nexp < 0) nexp = 0; if (nexp > 30) nexp = 30;
+
+            // 指数自变量裁剪，避免下溢
+            const int32_t v_clip_min = (int32_t) ceilf(-8.0f / in_scale);
+            // const int32_t v_submax = v_submax_raw < v_clip_min ? v_clip_min : (v_submax_raw > 0 ? 0 : v_submax_raw);
+            const int32_t neg_qmax = -row_val_max;
+            // const int32_t neg_qmax_clip = neg_qmax < v_clip_min ? v_clip_min : (neg_qmax > 0 ? 0 : neg_qmax);
 
             // 近似 e^{S_x*Q} 和 e^{S_x*(-Q_max)}，输出非负整型比例量纲
-            const int32_t y0 = ggml_int_exp_shift_i32(v_submax,    in_scale, 23);
-            const int32_t y1 = ggml_int_exp_shift_i32(-row_val_max, in_scale, 23);
+            const int32_t y0 = ggml_int_exp_shift_i32(v_submax_raw,      in_scale, nexp);
+            const int32_t y1 = ggml_int_exp_shift_i32(neg_qmax, in_scale, nexp);
 
             const int64_t denom = (int64_t) y0 + (int64_t) y1;
             const int64_t z0 = ((int64_t) scale_factor1 * (int64_t) y0 ) / denom;

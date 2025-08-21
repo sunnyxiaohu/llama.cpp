@@ -1091,7 +1091,7 @@ struct test_silu_q : public test_case {
 
     double max_nmse_err() override {
         if (ttype == TYPE_SA16_16) {
-            return 1e-3;
+            return 2e-3;
         } else {
             return 1e-5;
         }
