@@ -676,8 +676,15 @@ ggml_tensor * llm_graph_context::build_ffn(
     switch (type_op) {
         case LLM_FFN_SILU:
             {
-                cur = ggml_silu(ctx0, cur);
-                cb(cur, "ffn_silu", il);
+                if (cur->type == GGML_TYPE_Q4_SA || cur->type == GGML_TYPE_Q16_SA) {    
+                    cur = ggml_silu_q(ctx0, cur);
+                    cb(cur, "ffn_silu", il);
+                }
+                else{
+                     cur = ggml_silu(ctx0, cur);
+                    cb(cur, "ffn_silu", il);
+                }
+               
             } break;
         case LLM_FFN_GELU:
             {

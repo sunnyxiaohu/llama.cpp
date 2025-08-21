@@ -2581,6 +2581,26 @@ struct ggml_tensor * ggml_silu(
     return ggml_unary(ctx, a, GGML_UNARY_OP_SILU);
 }
 
+struct ggml_tensor * ggml_silu_q(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a) {
+    GGML_ASSERT(ggml_is_contiguous_1(a));
+    enum ggml_type tensor_type;
+    if (a->type == GGML_TYPE_Q16_SA) {
+        tensor_type = GGML_TYPE_Q16_SA;
+    } else {
+        tensor_type = GGML_TYPE_F32;
+    }
+    struct ggml_tensor * result = ggml_new_tensor(ctx, tensor_type, 4, a->ne);
+
+    ggml_set_op_params_i32(result, 0, (int32_t) GGML_UNARY_OP_SILU);
+
+    result->op     = GGML_OP_UNARY;
+    result->src[0] = a;
+
+    return result;
+}
+
 struct ggml_tensor * ggml_silu_inplace(
         struct ggml_context * ctx,
         struct ggml_tensor  * a) {
