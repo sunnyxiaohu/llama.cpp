@@ -3348,7 +3348,7 @@ static uint32_t integer_sqrt_bitwise_check(uint32_t n) {
     if (n == 0) return 0;
 
     int v = 15;  
-    uint32_t result = 1;   // 初始结果
+    uint32_t result = 0;   // 初始结果
     uint32_t b = 0x8000;  // 从最高位开始的掩码 (32768 = 2^15)
     
     while (b) {
@@ -3383,6 +3383,40 @@ static uint32_t integer_sqrt_bitwise_check_v2(uint32_t n) {
         d>>=2;
     }
     return c;
+}
+
+static uint32_t integer_sqrt_bitwise_check_v3(uint32_t n) {
+	uint32_t q = 0, r = 0;
+    if (n == 0) {
+        return 1;
+    }
+    
+    // 计算被开方数的二进制位数
+    int bits = 0;
+    uint32_t temp = n;
+    while (temp > 0) {
+        bits++;
+        temp >>= 1;
+    }
+       
+    int iterations = (bits + 1) / 2;  // 迭代次数（ceil(bits/2)）
+    for (int i = iterations; i > 0; i--) {
+        // 1. 余数左移2位，提取n的当前两位补充到余数
+        uint32_t extracted_bits = (n >> (2 * (i - 1))) & 0x03;  // 提取2位
+        r = (r << 2) | extracted_bits;
+        
+        // 2. 平方根左移1位（空出最低位）
+        q <<= 1;
+        
+        // 3. 尝试当前位为1：试商项 = 2*q + 1
+        uint32_t tmp = (q << 1) + 1;
+
+        if (r >= tmp) {
+            r -= tmp;
+            q |= 1;    // 当前位有效，商的最低位置1
+        }
+    }
+    return q;
 }
 
 static uint32_t integer_sqrt_official(uint32_t n) {
