@@ -359,6 +359,7 @@ class TensorNameMap:
         # AWQ-activation gate
         MODEL_TENSOR.FFN_ACT: (
             "transformer.blocks.{bid}.ffn.act",  # mpt
+            "model.layers.{bid}.mlp.ffn.act",  # qwen3
         ),
 
         # Feed-forward gate

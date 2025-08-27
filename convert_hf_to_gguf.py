@@ -264,6 +264,16 @@ class ModelBase:
 
         custom_qinfo = json.load(open(self.fcustom_qinfo, 'r'))
         new_custom_qinfo = {"qinfos": {}}
+        
+        # 获取模型的激活函数类型
+        activation_function = None
+        if hasattr(self, 'hparams') and 'activation_function' in self.hparams:
+            activation_function = self.hparams['activation_function']
+            logger.info(f"gguf: MLP activation function = {activation_function}")
+        
+        # 用于跟踪已经写入的 MLP 激活函数量化信息，避免重复写入
+        written_mlp_acts = set()
+        
         for name, data_torch in chain(self.generate_extra_tensors(), self.get_tensors()):
             if not name.endswith((".weight")):
                 continue
@@ -294,8 +304,59 @@ class ModelBase:
                 idx += 1
             if idx != 1:
                 logger.warning(f'{mod_name} has {idx} new_names')
+            
             # prepare activation quantization info
             act_names = ['input_act_fake_quant', 'output_act_fake_quant', 'firstinput_act_fake_quant', 'secondinput_act_fake_quant']
+            
+            # 为 MLP 激活函数添加特定的量化信息
+            if "mlp" in mod_name.lower():
+                # 使用 act_fn 格式的激活函数量化名称
+                mlp_act_names = ['act_fn.input_act_fake_quant', 'act_fn.output_act_fake_quant']
+                
+                # 将 MLP 特定的激活函数名称添加到激活函数名称列表中
+                act_names.extend(mlp_act_names)
+                
+                # 记录 MLP 激活函数的量化信息
+                for mlp_act_name in mlp_act_names:
+                    # 从 mod_name 中提取 MLP 基础路径，去掉 down_proj, up_proj, gate_proj 等字段
+                    # 例如：model.layers.0.mlp.down_proj -> model.layers.0.mlp
+                    mlp_base_name = mod_name
+                    if '.' in mod_name:
+                        parts = mod_name.split('.')
+                        # 找到 mlp 的位置
+                        mlp_index = -1
+                        for i, part in enumerate(parts):
+                            if part == 'mlp':
+                                mlp_index = i
+                                break
+                        # 如果找到了 mlp，只保留到 mlp 为止的部分
+                        if mlp_index != -1:
+                            mlp_base_name = '.'.join(parts[:mlp_index + 1])
+                    
+                    mod_mlp_act_name = mlp_base_name + '.' + mlp_act_name
+                    if mod_mlp_act_name in custom_qinfo:
+                        qinfo = custom_qinfo[mod_mlp_act_name]
+                        logger.info(f"gguf: Found MLP activation quantization info for {mod_mlp_act_name}")
+                        
+                        # 将 MLP 激活函数的量化信息添加到 GGUF 文件中
+                        for new_name, data_torch in (self.modify_tensors(data_torch, mlp_base_name+'.ffn.act', bid)):
+                            if isinstance(qinfo['scale'], list):
+                                logger.warning(f'Unsupported qinfo type: <{type(qinfo["scale"])}> for MLP activation {mod_mlp_act_name}')
+                                continue
+                            else:
+                                new_mlp_act_name = new_name + '.' + mlp_act_name
+                                
+                                # 检查是否已经写入过这个 MLP 激活函数量化信息
+                                if new_mlp_act_name in written_mlp_acts:
+                                    logger.info(f"gguf: Skipping already written MLP activation quantization for {new_mlp_act_name}")
+                                    continue
+                                
+                                self.gguf_writer.add_array(new_mlp_act_name, [qinfo['scale'], float(qinfo['zero_point'])])
+                                logger.info(f"gguf: Added MLP activation quantization: {new_mlp_act_name} = [{qinfo['scale']}, {qinfo['zero_point']}]")
+                                
+                                # 标记这个 MLP 激活函数量化信息已经写入
+                                written_mlp_acts.add(new_mlp_act_name)
+            
             for act_name in act_names:
                 mod_act_name = mod_name + '.' + act_name
                 if mod_act_name not in custom_qinfo:

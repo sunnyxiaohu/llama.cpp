@@ -6273,7 +6273,7 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
         // 处理该节点激活的量化信息
         // TDL: 支持更多的op和类型
         if (node->type == GGML_TYPE_Q16_SA) {
-            if (!(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM)) {
+            if (!(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_UNARY )) {
                 continue;
             };
             struct ggml_tensor * weight = NULL;

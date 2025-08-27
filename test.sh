@@ -1,0 +1,2 @@
+# ./build/bin/llama-perplexity -m /alg-data/gpt/datas/code-data/model_sa/qwen3-4b_ptq-Q4_SA.gguf -f /alg-data/gpt/datas/wikitext-2-raw/wiki.test.raw
+./build/bin/llama-perplexity -m /alg-data/gpt/datas/code-data/model_sa/Qwen3-4B.gguf -f /alg-data/gpt/datas/wikitext-2-raw/wiki.test.raw

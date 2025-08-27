@@ -1,0 +1,2 @@
+python ./convert_hf_to_gguf.py /alg-data/gpt/datas/code-data/qwen3-4b-w4a16-cpu-rmsnorm --outfile /alg-data/gpt/datas/code-data/model_sa/qwen3-4b_ptq.gguf --fcustom_qinfo /alg-data/gpt/datas/code-data/qwen3-4b-w4a16-cpu-rmsnorm/quant_info.json
+# python ./convert_hf_to_gguf.py /alg-data/gpt/models/Qwen3-4B --outfile /alg-data/gpt/datas/code-data/model_sa/Qwen3-4B.gguf
