@@ -577,8 +577,8 @@ ggml_tensor * llm_graph_context::build_norm_lut(
     // TDL: 后续把多余的量化伪量化节点去掉后，这里可以按cur的类型来判断
     if (type == LLM_NORM_RMS && (mw->type == GGML_TYPE_Q4_SA || mw->type == GGML_TYPE_Q16_SA)) {
         GGML_ASSERT(mb == NULL);
-        struct ggml_tensor * src0_cpy = ggml_new_tensor(ctx0, GGML_TYPE_Q16_SA, 4, cur->ne);
-        cur = ggml_cpy(ctx0, cur, src0_cpy);
+        // struct ggml_tensor * src0_cpy = ggml_new_tensor(ctx0, GGML_TYPE_Q16_SA, 4, cur->ne);
+        // cur = ggml_cpy(ctx0, cur, src0_cpy);
 
         cur = ggml_rms_norm_q(ctx0, cur, mw, lut, hparams.f_norm_rms_eps);
 

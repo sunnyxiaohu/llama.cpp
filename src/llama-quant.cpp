@@ -768,7 +768,8 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
 
         // do not quantize norm tensors
         // quantize &= name.find("_norm.weight") == std::string::npos;
-        quantize &= name.find("_norm.weight") == std::string::npos || default_type == GGML_TYPE_Q4_SA;
+        // quantize &= name.find("_norm.weight") == std::string::npos || default_type == GGML_TYPE_Q4_SA;
+        quantize &= name.find("_norm.weight") != std::string::npos && default_type == GGML_TYPE_Q4_SA;        
         // if (name.find("_norm.weight") != std::string::npos) {
         //     // only quantize blk.0.attn_k_norm.weight
         //     // quantize &= (name.find("blk.0.attn_norm.weight") != std::string::npos);  // not ok
