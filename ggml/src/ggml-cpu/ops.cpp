@@ -2982,15 +2982,6 @@ static void ggml_compute_forward_silu_f16(
     }
 }
 
-// static int32_t integer_exp(uint32_t x,float in_scale) {
-//     int32_t x0_int = (int32_t)std::floor(-1.0f / in_scale);
-//     if (x0_int == 0) {
-//         x0_int = -1; // 防止除0
-//     }
-//     const int32_t t1 = static_cast<int32_t>(x)
-//     int32_t x_int = 
-// }
-
 // 整数除以 2^k 的向下取整（与 Python 整除行为一致）
 inline static int32_t ggml_floor_div_pow2_i32(int32_t x, int k) {
     // 约束：k > 0 且 x <= 0
@@ -3139,10 +3130,32 @@ static void ggml_compute_forward_silu_q(
     const int ir0 = dr*ith;
     const int ir1 = MIN(ir0 + dr, nr);
 
+    // 常数和块大小
+    const int qk = QK16_SA;
+    const int nb = nc / qk;
+    GGML_ASSERT(nc % qk == 0); // 确保维度对齐
+
+    char * wdata = NULL;
+    const size_t nbw1 = src0->type == GGML_TYPE_Q16_SA ? src0->nb[1] : ggml_row_size(GGML_TYPE_Q16_SA, nc);
+    
+    if (src0->type != GGML_TYPE_Q16_SA) {
+        wdata = (char *)params->wdata;
+        assert(params->wsize >= nr*nbw1);
+        GGML_ASSERT(src0->type == GGML_TYPE_F32);
+        float src0_scale;
+        float src0_zp;
+        memcpy(&src0_scale, (float *) src0->op_params + 0, sizeof(float));
+        memcpy(&src0_zp, (float *) src0->op_params + 1, sizeof(float));
+        float custom_qinfo[] = {src0_scale, src0_zp};
+        size_t new_size = ggml_quantize_chunk(GGML_TYPE_Q16_SA, (float *)(char *)src0->data, wdata, 0, nr, nc, NULL, custom_qinfo);
+    } else {
+        wdata = (char *)src0->data;
+    }
+
     for (int i1 = ir0; i1 < ir1; i1++) {
         ggml_vec_silu_q(nc,
                 (block_q16_SA *) ((char *) dst->data  + i1*( dst->nb[1])),
-                (block_q16_SA *) ((char *) src0->data + i1*(src0->nb[1])));
+                (block_q16_SA *) ((char *) wdata + i1*nbw1));
 
 #ifndef NDEBUG
         for (int k = 0; k < nc; k++) {
@@ -3157,9 +3170,9 @@ static void ggml_compute_forward_silu(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
 
-    const ggml_tensor * src0 = dst->src[0];
+    // const ggml_tensor * src0 = dst->src[0];
 
-    switch (src0->type) {
+    switch (dst->type) {
         case GGML_TYPE_F32:
             {
                 ggml_compute_forward_silu_f32(params, dst);

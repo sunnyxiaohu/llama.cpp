@@ -692,6 +692,12 @@ ggml_tensor * llm_graph_context::build_ffn(
                 if (has_act_fn_qinfo || cur->type == GGML_TYPE_Q4_SA || cur->type == GGML_TYPE_Q16_SA) {    
                     cur = ggml_silu_q(ctx0, cur);
                     cb(cur, "ffn_silu", il);
+
+                    if (cur->type == GGML_TYPE_Q16_SA) {
+                        struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
+                        cur = ggml_cpy(ctx0, cur, result_cpy);
+                    }
+                    
                 }
                 else{
                      cur = ggml_silu(ctx0, cur);

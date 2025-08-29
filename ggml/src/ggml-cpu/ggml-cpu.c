@@ -2868,6 +2868,13 @@ struct ggml_cplan ggml_graph_plan(
                             cur = ggml_row_size(GGML_TYPE_Q16_SA, ggml_nelements(node->src[0])) * n_tasks;
                         }
                     } break;
+                case GGML_OP_UNARY:
+                    {
+                        enum ggml_unary_op uop = ggml_get_unary_op(node);
+                        if (uop == GGML_UNARY_OP_SILU && node->src[0]->type == GGML_TYPE_F32) {
+                            cur = ggml_row_size(GGML_TYPE_Q16_SA, ggml_nelements(node->src[0])) * n_tasks;
+                        }
+                    } break;
                 case GGML_OP_COUNT:
                     {
                         GGML_ABORT("fatal error");
@@ -2913,7 +2920,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         struct ggml_tensor * node = cgraph->nodes[node_n];
         struct ggml_quant_info * qinfo = &cgraph->act_quant_info[node_n];
         if (node->type == GGML_TYPE_Q16_SA && qinfo->name[0] != '\0') {
-            GGML_ASSERT(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM);
+            GGML_ASSERT(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_UNARY);
             const int qk = QK16_SA;
             const int64_t n = ggml_nelements(node);
             const int nb = n / qk;
@@ -2930,6 +2937,13 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
                 // GGML_ASSERT(node->src0->op_params);
                 float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
                 ggml_set_op_params(node->src[0], input_qinfos, sizeof(input_qinfos));
+            }
+            if (node->op == GGML_OP_UNARY) {
+                enum ggml_unary_op uop = ggml_get_unary_op(node);
+                if (uop == GGML_UNARY_OP_SILU) {
+                    float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
+                    ggml_set_op_params(node->src[0], input_qinfos, sizeof(input_qinfos));
+                }
             }
         }
         ggml_compute_forward(&params, node);
