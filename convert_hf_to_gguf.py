@@ -267,8 +267,8 @@ class ModelBase:
         
         # 获取模型的激活函数类型
         activation_function = None
-        if hasattr(self, 'hparams') and 'activation_function' in self.hparams:
-            activation_function = self.hparams['activation_function']
+        if hasattr(self, 'hparams') and 'hidden_act' in self.hparams:
+            activation_function = self.hparams['hidden_act']
             logger.info(f"gguf: MLP activation function = {activation_function}")
         
         # 用于跟踪已经写入的 MLP 激活函数量化信息，避免重复写入

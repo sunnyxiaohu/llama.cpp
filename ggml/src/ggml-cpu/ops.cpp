@@ -2995,7 +2995,7 @@ inline static int32_t ggml_floor_div_pow2_i32(int32_t x, int k) {
 
 inline static int32_t ggml_int_exp_shift_i32(int32_t x_int, float scaling_factor, int n) {
     // 约束：x_int <= 0，scaling_factor > 0，且 x0_int = floor(-1/scaling_factor) < 0
-    // GGML_ASSERT(x_int <= 0);
+    GGML_ASSERT(x_int <= 0);
     GGML_ASSERT(scaling_factor > 0.0f);
     GGML_ASSERT(n >= 0);
 
@@ -3039,7 +3039,7 @@ inline static int32_t ggml_int_exp_shift_i32(int32_t x_int, float scaling_factor
     return exp_scaled;
 }
 
-inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q16_SA * x) {
+inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q16_SA * x,const int32_t global_max) {
     // for (int i = 0; i < n; ++i) {
     //     y[i] = ggml_silu_f16(x[i]);
     // }
@@ -3057,25 +3057,25 @@ inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q1
     const int64_t scale_factor1 = 1LL << 15;
     float scale_factor2 = 1.0f / scale_factor1;
 
-    // 每行最大值（整数域）
-    int32_t row_val_max = 0;
+    // // 每行最大值（整数域）
+    // int32_t row_val_max = 0;
 
-    if (nb > 0) {
-        int32_t v0 = (int32_t) x[0].qs[0] - (int32_t) in_zp;
-        row_val_max = v0;
-    }
+    // if (nb > 0) {
+    //     int32_t v0 = (int32_t) x[0].qs[0] - (int32_t) in_zp;
+    //     row_val_max = v0;
+    // }
 
-    for (int ib = 0; ib < nb; ++ib) {
-        for (int j = 0; j < qk; ++j) {
-            int32_t v = (int32_t) x[ib].qs[j] - (int32_t) in_zp;
-            if (v > row_val_max) row_val_max = v;
-        }
-    }
+    // for (int ib = 0; ib < nb; ++ib) {
+    //     for (int j = 0; j < qk; ++j) {
+    //         int32_t v = (int32_t) x[ib].qs[j] - (int32_t) in_zp;
+    //         if (v > row_val_max) row_val_max = v;
+    //     }
+    // }
 
     for (int ib = 0; ib < nb; ++ib) {
         for (int j = 0; j < qk; ++j) {
             const int32_t v = (int32_t) x[ib].qs[j] - (int32_t) in_zp;         // Q_x - Z_x
-            const int32_t v_submax_raw = v - row_val_max;                       // Q = Q_x - Q_max
+            const int32_t v_submax_raw = v - global_max;                       // Q = Q_x - Q_max
 
             // 自适应指数缩放 n，近似 2^n ≈ 1/Sx
             int nexp = (int) llroundf(log2f(fmaxf(1e-12f, 1.0f / in_scale)));
@@ -3084,7 +3084,7 @@ inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q1
             // 指数自变量裁剪，避免下溢
             const int32_t v_clip_min = (int32_t) ceilf(-8.0f / in_scale);
             // const int32_t v_submax = v_submax_raw < v_clip_min ? v_clip_min : (v_submax_raw > 0 ? 0 : v_submax_raw);
-            const int32_t neg_qmax = -row_val_max;
+            const int32_t neg_qmax = -global_max;
             // const int32_t neg_qmax_clip = neg_qmax < v_clip_min ? v_clip_min : (neg_qmax > 0 ? 0 : neg_qmax);
 
             // 近似 e^{S_x*Q} 和 e^{S_x*(-Q_max)}，输出非负整型比例量纲
@@ -3152,10 +3152,39 @@ static void ggml_compute_forward_silu_q(
         wdata = (char *)src0->data;
     }
 
+    // 计算全局最大值
+    int32_t global_max = INT32_MIN;
+    int32_t global_min = INT32_MAX;
+    for (int i1 = ir0; i1 < ir1; i1++) {
+        const block_q16_SA * x = (const block_q16_SA *) ((char *) wdata + i1 * nbw1);
+        const int qk = QK16_SA;
+        const int nb = nc / qk;
+        GGML_ASSERT(nc % qk == 0); // 确保维度对齐
+        const int16_t in_zp = x[0].zero_point;
+       
+        for (int ib = 0; ib < nb; ++ib) {
+            for (int j = 0; j < qk; ++j) {
+                const int32_t v = (int32_t) x[ib].qs[j] - (int32_t) in_zp;
+                if (v > global_max) {
+                    global_max = v;
+                }
+                if (v <global_min){
+                    global_min = v;
+                }
+            }
+        }
+    }
+    if (global_max < 0){
+        // global_max = (INT32_MAX - abs(global_min) ) / 2;
+        global_max = 1LL << 10;
+    } 
+    
+
     for (int i1 = ir0; i1 < ir1; i1++) {
         ggml_vec_silu_q(nc,
                 (block_q16_SA *) ((char *) dst->data  + i1*( dst->nb[1])),
-                (block_q16_SA *) ((char *) wdata + i1*nbw1));
+                (block_q16_SA *) ((char *) wdata + i1*nbw1),
+                global_max);
 
 #ifndef NDEBUG
         for (int k = 0; k < nc; k++) {

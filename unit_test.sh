@@ -1,1 +1,1 @@
-./build/bin/test-ops_SA -o RMS_NORM
+./build/bin/test-ops_SA -o SILU
