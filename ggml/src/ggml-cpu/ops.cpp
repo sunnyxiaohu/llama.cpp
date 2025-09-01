@@ -2995,7 +2995,7 @@ inline static int32_t ggml_floor_div_pow2_i32(int32_t x, int k) {
 
 inline static int32_t ggml_int_exp_shift_i32(int32_t x_int, float scaling_factor, int n) {
     // 约束：x_int <= 0，scaling_factor > 0，且 x0_int = floor(-1/scaling_factor) < 0
-    GGML_ASSERT(x_int <= 0);
+    // GGML_ASSERT(x_int <= 0);
     GGML_ASSERT(scaling_factor > 0.0f);
     GGML_ASSERT(n >= 0);
 

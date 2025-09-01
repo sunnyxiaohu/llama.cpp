@@ -817,6 +817,7 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         ggml_type new_type;
         void * new_data;
         size_t new_size;
+        quantize = false;
 
         if (quantize) {
             new_type = default_type;
