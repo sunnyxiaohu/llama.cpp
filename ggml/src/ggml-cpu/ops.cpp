@@ -2993,24 +2993,23 @@ inline static int32_t ggml_floor_div_pow2_i32(int32_t x, int k) {
 
 // 整数指数移位近似：对应 Python 的 int_exp_shift(x_int, scaling_factor)
 
-inline static int32_t ggml_int_exp_shift_i32(int32_t x_int, float scaling_factor, int n) {
-    // 约束：x_int <= 0，scaling_factor > 0，且 x0_int = floor(-1/scaling_factor) < 0
-    GGML_ASSERT(x_int <= 0);
-    GGML_ASSERT(scaling_factor > 0.0f);
-    GGML_ASSERT(n >= 0);
+// inline static int32_t ggml_int_exp_shift_i32(int32_t x_int, float scaling_factor, int nexp) {
+inline static std::pair<int32_t, int32_t> ggml_int_exp_shift_i32(int32_t x_int, float scaling_factor, int nexp) {
+    // GGML_ASSERT(x_int <= 0);
+    // GGML_ASSERT(scaling_factor > 0.0f);
+    // GGML_ASSERT(n >= 0);
 
-    // x_int = x_int + floor(x_int / 2) - floor(x_int / 16)
-    // const int32_t x_half_floor      = ggml_floor_div_pow2_i32(x_int, 1);
-    // const int32_t x_sixteenth_floor = ggml_floor_div_pow2_i32(x_int, 4);
+    
     const int32_t x_half_floor      = x_int >>1;
     const int32_t x_sixteenth_floor = x_int >>4;
     int32_t x_adj = x_int + x_half_floor - x_sixteenth_floor;
+    // int32_t x_adj = x_int + (int32_t) floorf(x_int / 2.0f) - (int32_t) floorf(x_int / 16.0f);
 
     // x0_int = floor(-1.0 / scaling_factor) < 0
     const int32_t x0_int = (int32_t) floorf(-1.0f / scaling_factor);
 
     // x_int = max(x_int, n * x0_int)
-    const int32_t min_x = n * x0_int;
+    const int32_t min_x = nexp * x0_int;
     if (x_adj < min_x) x_adj = min_x;
 
     // q = floor(x_int / x0_int)
@@ -3022,22 +3021,68 @@ inline static int32_t ggml_int_exp_shift_i32(int32_t x_int, float scaling_factor
 
     // exp_int = floor(r/2) - x0_int；r >= 0 故 r/2 == floor(r/2)
     const int32_t r_div2 = r >> 1;
+    // const int32_t r_div2 = r / 2.0f;
     const int32_t exp_int = r_div2 - x0_int; // > 0
 
     // exp_int * 2^(n - q)
-    const int32_t k = n - q;
-    int32_t exp_scaled;
-    // if (k >= 0) {
-    //     exp_scaled = (k >= 31) ? 0 : (exp_int << k);
-    // } else {
-    //     const int32_t shift = -k;
-    //     // exp_int >= 0，右移等价 floor(exp_int / 2^shift)
-    //     exp_scaled = exp_int >> shift;
-    // }
-    exp_scaled = exp_int << k;
+    const int32_t k = nexp - q;
+    int32_t exp_scaled = exp_int << k;
 
-    return exp_scaled;
+    return {exp_scaled, nexp};
 }
+
+inline static void ggml_vec_silu_q_fp32(const int n, block_q16_SA * y, const block_q16_SA * x){
+    const int qk = QK16_SA;
+    const int nb = n / qk;
+    GGML_ASSERT(n % qk == 0); // 确保维度对齐
+
+    const int16_t in_zp = x[0].zero_point;
+    const float in_scale = GGML_FP16_TO_FP32(x[0].scale);
+
+    const float out_scale = GGML_FP16_TO_FP32(y[0].scale);
+    const int16_t out_zp = y[0].zero_point;
+
+    for (int ib = 0; ib < nb; ++ib) {
+        for (int j = 0; j < qk; ++j) {
+            const float v = in_scale*((int32_t) x[ib].qs[j] - (int32_t) in_zp);         // Q_x - Z_x
+            float z0 = v / (1.0f + expf(-v));
+            int64_t y0 = static_cast<int64_t>(z0 / out_scale + out_zp + 0.5f);
+            y0 = std::max<int64_t>(INT16_MIN, std::min<int64_t>(INT16_MAX, y0));
+            y[ib].qs[j] = static_cast<int16_t>(y0);
+        }
+    }
+
+}
+inline static void ggml_vec_silu_q_fp32_v2(const int n, block_q16_SA * y, const block_q16_SA * x){
+    const int qk = QK16_SA;
+    const int nb = n / qk;
+    GGML_ASSERT(n % qk == 0); // 确保维度对齐
+
+    const int16_t in_zp = x[0].zero_point;
+    const float in_scale = GGML_FP16_TO_FP32(x[0].scale);
+
+    const float out_scale = GGML_FP16_TO_FP32(y[0].scale);
+    const int16_t out_zp = y[0].zero_point;
+
+    const int64_t shift_bit = 11;
+    // float scale_factor2 = 1.0f / scale_factor1;
+    
+    for (int ib = 0; ib < nb; ++ib) {
+        for (int j = 0; j < qk; ++j) {
+            const int32_t v = (int32_t) x[ib].qs[j] - (int32_t) in_zp;   
+
+            const auto [y0, k] = ggml_int_exp_shift_i32(v,in_scale, shift_bit);
+            float expscale = in_scale*(1.0f / (1LL << k));
+            float exp = expscale * y0;
+            float z0 = exp / (exp + 1.0f);
+            float z1 = in_scale *v *z0 ;
+            
+            int64_t yq = static_cast<int64_t>(z1 / out_scale + out_zp + 0.5f);
+            yq = std::max<int64_t>(INT16_MIN, std::min<int64_t>(INT16_MAX, yq));
+            y[ib].qs[j] = static_cast<int16_t>(yq);
+        }
+    }
+} //(-8->8)nmse ~ 3e-4->7e-4;(-80->80)nmse ~0.25->0.33
 
 inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q16_SA * x,const int32_t global_max) {
     // for (int i = 0; i < n; ++i) {
@@ -3057,20 +3102,20 @@ inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q1
     const int64_t scale_factor1 = 1LL << 15;
     float scale_factor2 = 1.0f / scale_factor1;
 
-    // // 每行最大值（整数域）
-    // int32_t row_val_max = 0;
+    // 每行最大值（整数域）
+    int32_t row_val_max = 0;
 
-    // if (nb > 0) {
-    //     int32_t v0 = (int32_t) x[0].qs[0] - (int32_t) in_zp;
-    //     row_val_max = v0;
-    // }
+    if (nb > 0) {
+        int32_t v0 = (int32_t) x[0].qs[0] - (int32_t) in_zp;
+        row_val_max = v0;
+    }
 
-    // for (int ib = 0; ib < nb; ++ib) {
-    //     for (int j = 0; j < qk; ++j) {
-    //         int32_t v = (int32_t) x[ib].qs[j] - (int32_t) in_zp;
-    //         if (v > row_val_max) row_val_max = v;
-    //     }
-    // }
+    for (int ib = 0; ib < nb; ++ib) {
+        for (int j = 0; j < qk; ++j) {
+            int32_t v = (int32_t) x[ib].qs[j] - (int32_t) in_zp;
+            if (v > row_val_max) row_val_max = v;
+        }
+    }
 
     for (int ib = 0; ib < nb; ++ib) {
         for (int j = 0; j < qk; ++j) {
@@ -3078,18 +3123,19 @@ inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q1
             const int32_t v_submax_raw = v - global_max;                       // Q = Q_x - Q_max
 
             // 自适应指数缩放 n，近似 2^n ≈ 1/Sx
-            int nexp = (int) llroundf(log2f(fmaxf(1e-12f, 1.0f / in_scale)));
-            if (nexp < 0) nexp = 0; if (nexp > 30) nexp = 30;
+            // int nexp = (int) llroundf(log2f(fmaxf(1e-12f, 1.0f / in_scale)));
+            // if (nexp < 0) nexp = 0; if (nexp > 30) nexp = 30;
+            int nexp =11;
 
             // 指数自变量裁剪，避免下溢
-            const int32_t v_clip_min = (int32_t) ceilf(-8.0f / in_scale);
+            // const int32_t v_clip_min = (int32_t) ceilf(-8.0f / in_scale);
             // const int32_t v_submax = v_submax_raw < v_clip_min ? v_clip_min : (v_submax_raw > 0 ? 0 : v_submax_raw);
             const int32_t neg_qmax = -global_max;
             // const int32_t neg_qmax_clip = neg_qmax < v_clip_min ? v_clip_min : (neg_qmax > 0 ? 0 : neg_qmax);
 
             // 近似 e^{S_x*Q} 和 e^{S_x*(-Q_max)}，输出非负整型比例量纲
-            const int32_t y0 = ggml_int_exp_shift_i32(v_submax_raw,      in_scale, nexp);
-            const int32_t y1 = ggml_int_exp_shift_i32(neg_qmax, in_scale, nexp);
+            const auto [y0, k0] = ggml_int_exp_shift_i32(v_submax_raw, in_scale, nexp);
+            const auto [y1, k1] = ggml_int_exp_shift_i32(neg_qmax, in_scale, nexp);
 
             const int64_t denom = (int64_t) y0 + (int64_t) y1;
             const int64_t z0 = ((int64_t) scale_factor1 * (int64_t) y0 ) / denom;
@@ -3101,12 +3147,10 @@ inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q1
             int64_t y_q = (int64_t) (y_fp + (y_fp >= 0.0 ? 0.5 : -0.5)); // 四舍五入
             y_q += (int64_t) out_zp;
             y_q = std::max<int64_t>(INT16_MIN, std::min<int64_t>(INT16_MAX, y_q));
-            y[ib].qs[j] = (int16_t) y_q;
+            y[ib].qs[j] = static_cast<int16_t> (y_q);
         }
     }
-
-
-}
+}// (-8->8)nmse 1.5e-3->1.8e-3(1.6e-3->1.9e-3) ;(-80->80)nmse 0.18->0.20
 static void ggml_compute_forward_silu_q(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
@@ -3181,10 +3225,12 @@ static void ggml_compute_forward_silu_q(
     
 
     for (int i1 = ir0; i1 < ir1; i1++) {
+        // ggml_vec_silu_q_fp32_v2(nc,
+        //         (block_q16_SA *) ((char *) dst->data  + i1*( dst->nb[1])),
+        //         (block_q16_SA *) ((char *) wdata + i1*nbw1));
         ggml_vec_silu_q(nc,
                 (block_q16_SA *) ((char *) dst->data  + i1*( dst->nb[1])),
-                (block_q16_SA *) ((char *) wdata + i1*nbw1),
-                global_max);
+                (block_q16_SA *) ((char *) wdata + i1*nbw1),global_max);
 
 #ifndef NDEBUG
         for (int k = 0; k < nc; k++) {
