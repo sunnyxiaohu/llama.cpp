@@ -687,6 +687,21 @@ ggml_tensor * llm_graph_context::build_ffn(
                         }
                     }
                 }
+                // if(il==0 || il==8 || il==9 || il==10 || il==11 || il==12 || il==13 || il==14 || il==17 || il==18 || il==19 || il==20 || il==21 || il==22 || il==23 || il==24 || il==27 || il==30){
+                //     has_act_fn_qinfo=true;
+                // }
+                // const int act_layers[] = {0, 5,7,8, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 21, 22, 23, 24, 27, 30,34,35,33,32,31,29,28,26,25,16,15,6,4};
+                // const int act_layers[] = {34,35,33,32,31,29,28,26,25,16,15,6,4,3,2,1};
+                // const int act_layers[] = {1};
+                // const int num_act_layers = sizeof(act_layers) / sizeof(act_layers[0]);
+                // has_act_fn_qinfo = false;
+
+                // for (int i = 0; i < num_act_layers; ++i) {
+                //     if (il == act_layers[i]) {
+                //         has_act_fn_qinfo = true;
+                //         break;
+                //     }
+                // }
                 
                 // 如果包含 'act_fn' 的量化信息，使用 ggml_silu_q
                 if (has_act_fn_qinfo || cur->type == GGML_TYPE_Q4_SA || cur->type == GGML_TYPE_Q16_SA) {    

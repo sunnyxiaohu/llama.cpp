@@ -2994,39 +2994,39 @@ inline static int32_t ggml_floor_div_pow2_i32(int32_t x, int k) {
 // 整数指数移位近似：对应 Python 的 int_exp_shift(x_int, scaling_factor)
 
 // inline static int32_t ggml_int_exp_shift_i32(int32_t x_int, float scaling_factor, int nexp) {
-inline static std::pair<int32_t, int32_t> ggml_int_exp_shift_i32(int32_t x_int, float scaling_factor, int nexp) {
+inline static std::pair<int64_t, int64_t> ggml_int_exp_shift_i32(int64_t x_int, float scaling_factor, int nexp) {
     // GGML_ASSERT(x_int <= 0);
     // GGML_ASSERT(scaling_factor > 0.0f);
     // GGML_ASSERT(n >= 0);
 
     
-    const int32_t x_half_floor      = x_int >>1;
-    const int32_t x_sixteenth_floor = x_int >>4;
-    int32_t x_adj = x_int + x_half_floor - x_sixteenth_floor;
-    // int32_t x_adj = x_int + (int32_t) floorf(x_int / 2.0f) - (int32_t) floorf(x_int / 16.0f);
+    const int64_t x_half_floor      = x_int >>1;
+    const int64_t x_sixteenth_floor = x_int >>4;
+    int64_t x_adj = x_int + x_half_floor - x_sixteenth_floor;
+    // int64_t x_adj = x_int + (int64_t) floorf(x_int / 2.0f) - (int64_t) floorf(x_int / 16.0f);
 
     // x0_int = floor(-1.0 / scaling_factor) < 0
-    const int32_t x0_int = (int32_t) floorf(-1.0f / scaling_factor);
+    const int64_t x0_int = (int64_t) floorf(-1.0f / scaling_factor);
 
     // x_int = max(x_int, n * x0_int)
-    const int32_t min_x = nexp * x0_int;
+    const int64_t min_x = nexp * x0_int;
     if (x_adj < min_x) x_adj = min_x;
 
     // q = floor(x_int / x0_int)
     // 在 x_adj <= 0 且 x0_int < 0 的条件下，C 的截断除法等价于 floor
-    const int32_t q = x_adj / x0_int;
+    const int64_t q = x_adj / x0_int;
 
     // r = x_int - x0_int * q，且 r >= 0
-    const int32_t r = x_adj - x0_int * q;
+    const int64_t r = x_adj - x0_int * q;
 
     // exp_int = floor(r/2) - x0_int；r >= 0 故 r/2 == floor(r/2)
-    const int32_t r_div2 = r >> 1;
-    // const int32_t r_div2 = r / 2.0f;
-    const int32_t exp_int = r_div2 - x0_int; // > 0
+    const int64_t r_div2 = r >> 1;
+    // const int64_t r_div2 = r / 2.0f;
+    const int64_t exp_int = r_div2 - x0_int; // > 0
 
     // exp_int * 2^(n - q)
-    const int32_t k = nexp - q;
-    int32_t exp_scaled = exp_int << k;
+    const int64_t k = nexp - q;
+    int64_t exp_scaled = exp_int << k;
 
     return {exp_scaled, nexp};
 }
@@ -3103,19 +3103,19 @@ inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q1
     float scale_factor2 = 1.0f / scale_factor1;
 
     // 每行最大值（整数域）
-    int32_t row_val_max = 0;
+    // int32_t row_val_max = 0;
 
-    if (nb > 0) {
-        int32_t v0 = (int32_t) x[0].qs[0] - (int32_t) in_zp;
-        row_val_max = v0;
-    }
+    // if (nb > 0) {
+    //     int32_t v0 = (int32_t) x[0].qs[0] - (int32_t) in_zp;
+    //     row_val_max = v0;
+    // }
 
-    for (int ib = 0; ib < nb; ++ib) {
-        for (int j = 0; j < qk; ++j) {
-            int32_t v = (int32_t) x[ib].qs[j] - (int32_t) in_zp;
-            if (v > row_val_max) row_val_max = v;
-        }
-    }
+    // for (int ib = 0; ib < nb; ++ib) {
+    //     for (int j = 0; j < qk; ++j) {
+    //         int32_t v = (int32_t) x[ib].qs[j] - (int32_t) in_zp;
+    //         if (v > row_val_max) row_val_max = v;
+    //     }
+    // }
 
     for (int ib = 0; ib < nb; ++ib) {
         for (int j = 0; j < qk; ++j) {
@@ -3125,7 +3125,7 @@ inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q1
             // 自适应指数缩放 n，近似 2^n ≈ 1/Sx
             // int nexp = (int) llroundf(log2f(fmaxf(1e-12f, 1.0f / in_scale)));
             // if (nexp < 0) nexp = 0; if (nexp > 30) nexp = 30;
-            int nexp =11;
+            int nexp =31;
 
             // 指数自变量裁剪，避免下溢
             // const int32_t v_clip_min = (int32_t) ceilf(-8.0f / in_scale);
