@@ -3128,22 +3128,25 @@ inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q1
             int nexp =31;
 
             // 指数自变量裁剪，避免下溢
-            // const int32_t v_clip_min = (int32_t) ceilf(-8.0f / in_scale);
-            // const int32_t v_submax = v_submax_raw < v_clip_min ? v_clip_min : (v_submax_raw > 0 ? 0 : v_submax_raw);
+            const int32_t v_clip_min = (int32_t) ceilf(-8.0f / in_scale) + (int32_t) in_zp;
+            const int32_t v_clip_max = (int32_t) ceilf(8.0f / in_scale) + (int32_t) in_zp;
+            const int32_t v_submax = v_submax_raw < v_clip_min ? v_clip_min : (v_submax_raw > 0 ? v_clip_max : v_submax_raw);
             const int32_t neg_qmax = -global_max;
-            // const int32_t neg_qmax_clip = neg_qmax < v_clip_min ? v_clip_min : (neg_qmax > 0 ? 0 : neg_qmax);
+            const int32_t neg_qmax_clip = neg_qmax < v_clip_min ? v_clip_min : (neg_qmax > 0 ? v_clip_max : neg_qmax);
 
-            // 近似 e^{S_x*Q} 和 e^{S_x*(-Q_max)}，输出非负整型比例量纲
-            const auto [y0, k0] = ggml_int_exp_shift_i32(v_submax_raw, in_scale, nexp);
+            // 近似 e^{S_x*Q} 和 e^{S_x*(-Q_max)}，
+            const auto [y0, k0] = ggml_int_exp_shift_i32(v_submax, in_scale, nexp);
             const auto [y1, k1] = ggml_int_exp_shift_i32(neg_qmax, in_scale, nexp);
 
             const int64_t denom = (int64_t) y0 + (int64_t) y1;
             const int64_t z0 = ((int64_t) scale_factor1 * (int64_t) y0 ) / denom;
+            // const int64_t z0 = ((int64_t) y0 ) / denom;
 
             const int64_t product = (int64_t) v * z0; // v * ratio, 仍在整型定点域内
 
             // 反量化并重量化到输出：Q_silu = ratio * Q_x * (S_x / S_silu) + Z_silu
             const double y_fp = (double) product * (double) in_scale * (double) scale_factor2 / (double) out_scale;
+            // const double y_fp = (double) product * (double) in_scale / (double) out_scale;
             int64_t y_q = (int64_t) (y_fp + (y_fp >= 0.0 ? 0.5 : -0.5)); // 四舍五入
             y_q += (int64_t) out_zp;
             y_q = std::max<int64_t>(INT16_MIN, std::min<int64_t>(INT16_MAX, y_q));
@@ -3204,6 +3207,7 @@ static void ggml_compute_forward_silu_q(
         const int qk = QK16_SA;
         const int nb = nc / qk;
         GGML_ASSERT(nc % qk == 0); // 确保维度对齐
+        const float in_scale = GGML_FP16_TO_FP32(x[0].scale);
         const int16_t in_zp = x[0].zero_point;
        
         for (int ib = 0; ib < nb; ++ib) {
@@ -3218,10 +3222,10 @@ static void ggml_compute_forward_silu_q(
             }
         }
     }
-    if (global_max < 0){
-        // global_max = (INT32_MAX - abs(global_min) ) / 2;
-        global_max = 1LL << 10;
-    } 
+    // if (global_max < 0){
+    //     // global_max = (INT32_MAX - abs(global_min) ) / 2;
+    //     global_max = 1LL << 10;
+    // } 
     
 
     for (int i1 = ir0; i1 < ir1; i1++) {

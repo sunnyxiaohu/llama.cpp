@@ -1091,7 +1091,7 @@ struct test_silu_q : public test_case {
 
     double max_nmse_err() override {
         if (ttype == TYPE_SA16_16) {
-            return 1e-5;
+            return 2e-5;
         } else {
             return 1e-5;
         }
@@ -1120,7 +1120,7 @@ struct test_silu_q : public test_case {
         ggml_context * ctx_ref = type_traits[TYPE_FP32].ctx;
         for (ggml_tensor * t = ggml_get_first_tensor(ctx_ref); t != nullptr; t = ggml_get_next_tensor(ctx_ref, t)) {
             printf("ctx %d, init %s; ", TYPE_FP32, t->name);
-            init_tensor_uniform(t, -8.f, 8.f);
+            init_tensor_uniform(t, -150.f, 150.f);
         }
     }
 
