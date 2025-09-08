@@ -1084,22 +1084,24 @@ struct test_rms_norm : public test_case {
 struct test_silu_q : public test_case {
     const enum test_type ttype;
     const std::array<int64_t, 4> ne;
+    const float data_range;  // 新增：数据范围参数
 
     std::string vars() override {
-        return VARS_TO_STR2(ttype, ne);
+        return VARS_TO_STR3(ttype, ne, data_range);
     }
 
     double max_nmse_err() override {
         if (ttype == TYPE_SA16_16) {
-            return 2e-5;
+            return 1e-5;
         } else {
             return 1e-5;
         }
     }
 
     test_silu_q(test_type ttype = TYPE_SA16_16,
-                std::array<int64_t, 4> ne = {64, 5, 1, 1})
-        : ttype(ttype), ne(ne) {}
+                std::array<int64_t, 4> ne = {64, 5, 1, 1},
+                float data_range = 8.0f)  // 新增：默认范围为 8.0f
+        : ttype(ttype), ne(ne), data_range(data_range) {}
 
     ggml_tensor * build_graph(ggml_context * ctx, test_type type_idx) override {
         ggml_type type_a = type_traits[type_idx].type_a;
@@ -1116,11 +1118,11 @@ struct test_silu_q : public test_case {
     }
 
     void initialize_tensors() override {
-        // 参考图 FP32
+        // 参考图 FP32，使用动态数据范围
         ggml_context * ctx_ref = type_traits[TYPE_FP32].ctx;
         for (ggml_tensor * t = ggml_get_first_tensor(ctx_ref); t != nullptr; t = ggml_get_next_tensor(ctx_ref, t)) {
-            printf("ctx %d, init %s; ", TYPE_FP32, t->name);
-            init_tensor_uniform(t, -150.f, 150.f);
+            printf("ctx %d, init %s, range [%.1f, %.1f]; ", TYPE_FP32, t->name, -data_range, data_range);
+            init_tensor_uniform(t, -data_range, data_range);
         }
     }
 
@@ -1173,6 +1175,10 @@ struct test_silu_q : public test_case {
             double err = nmse(f1.data(), f2.data(), f1.size());
             if (err > ud->max_err) {
                 printf("[%s] NMSE = %.9f > %.9f \n", ggml_op_desc(t1), err, ud->max_err);
+                // for (int i = 0; i < (int) f1.size(); i++) {
+                //    printf("%5d %9.6f %9.6f, diff = %9.6f\n", i, f1[i], f2[i], f1[i] - f2[i]);
+                // }
+                // printf("\n");
                 ud->ok = false;
             }
             return true;
@@ -1215,9 +1221,18 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
-    // 新增：Q16_SA 的 SiLU 与 FP32 对比
-    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 5, 1, 1}));
-    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{128, 10, 1, 1}));
+    // 新增：Q16_SA 的 SiLU 与 FP32 对比，测试不同数据范围
+    // 小范围测试 (标准范围)
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 5, 1, 1}, 8.0f));
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{96, 10, 1, 1}, 8.0f));
+    
+    // 中等范围测试
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 5, 1, 1}, 50.0f));
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 8, 1, 1}, 80.0f));
+    
+    // 大范围测试 (挑战极限)
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 4, 1, 1}, 150.0f));
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{32, 4, 1, 1}, 200.0f));
 
     // test_cases.emplace_back(new test_qwen3(2));
 
