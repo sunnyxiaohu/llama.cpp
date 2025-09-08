@@ -694,7 +694,6 @@ ggml_tensor * llm_graph_context::build_ffn(
                 // const int act_layers[] = {34,35,33,32,31,29,28,26,25,16,15,6,4,3,2,1};
                 // const int act_layers[] = {1};
                 // const int num_act_layers = sizeof(act_layers) / sizeof(act_layers[0]);
-                // has_act_fn_qinfo = false;
 
                 // for (int i = 0; i < num_act_layers; ++i) {
                 //     if (il == act_layers[i]) {

@@ -2994,7 +2994,7 @@ inline static int32_t ggml_floor_div_pow2_i32(int32_t x, int k) {
 // 整数指数移位近似：对应 Python 的 int_exp_shift(x_int, scaling_factor)
 
 // inline static int32_t ggml_int_exp_shift_i32(int32_t x_int, float scaling_factor, int nexp) {
-inline static std::pair<int64_t, int64_t> ggml_int_exp_shift_i32(int64_t x_int, float scaling_factor, int nexp) {
+inline static int64_t ggml_int_exp_shift_i32(int64_t x_int, float scaling_factor, int nexp) {
     // GGML_ASSERT(x_int <= 0);
     // GGML_ASSERT(scaling_factor > 0.0f);
     // GGML_ASSERT(n >= 0);
@@ -3028,7 +3028,7 @@ inline static std::pair<int64_t, int64_t> ggml_int_exp_shift_i32(int64_t x_int, 
     const int64_t k = nexp - q;
     int64_t exp_scaled = exp_int << k;
 
-    return {exp_scaled, nexp};
+    return exp_scaled;
 }
 
 inline static void ggml_vec_silu_q_fp32(const int n, block_q16_SA * y, const block_q16_SA * x){
@@ -3064,15 +3064,15 @@ inline static void ggml_vec_silu_q_fp32_v2(const int n, block_q16_SA * y, const 
     const float out_scale = GGML_FP16_TO_FP32(y[0].scale);
     const int16_t out_zp = y[0].zero_point;
 
-    const int64_t shift_bit = 11;
+    const int64_t shift_bit = 31;
     // float scale_factor2 = 1.0f / scale_factor1;
     
     for (int ib = 0; ib < nb; ++ib) {
         for (int j = 0; j < qk; ++j) {
             const int32_t v = (int32_t) x[ib].qs[j] - (int32_t) in_zp;   
 
-            const auto [y0, k] = ggml_int_exp_shift_i32(v,in_scale, shift_bit);
-            float expscale = in_scale*(1.0f / (1LL << k));
+            int64_t y0 = ggml_int_exp_shift_i32(v,in_scale, shift_bit);
+            float expscale = in_scale*(1.0f / (1LL << shift_bit));
             float exp = expscale * y0;
             float z0 = exp / (exp + 1.0f);
             float z1 = in_scale *v *z0 ;
@@ -3116,27 +3116,44 @@ inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q1
     //         if (v > row_val_max) row_val_max = v;
     //     }
     // }
+    //对输入scale大小进行判断，如果很小了则不进行截断
+    const float min = -8.0f;
+    const float max = 8.0f;
+
+    // const int quant_min = - (1 << 15);
+    // const int quant_max = (1 << 15) - 1;
+    // const float scale_thres = (max - min) / (quant_max - quant_min);
+
+    const int32_t v_clip_min = (int32_t) ceilf(min / in_scale);
+    const int32_t v_clip_max = (int32_t) ceilf(max / in_scale);
+    
+    // const int32_t global_max_clip = global_max < v_clip_min ? v_clip_min : (global_max > 0 ? v_clip_max : global_max);
+    const int32_t neg_qmax = -global_max;
 
     for (int ib = 0; ib < nb; ++ib) {
         for (int j = 0; j < qk; ++j) {
             const int32_t v = (int32_t) x[ib].qs[j] - (int32_t) in_zp;         // Q_x - Z_x
+            // const int32_t v_new = v < v_clip_min ? v_clip_min : (v > 0 ? v_clip_max : v);
             const int32_t v_submax_raw = v - global_max;                       // Q = Q_x - Q_max
 
-            // 自适应指数缩放 n，近似 2^n ≈ 1/Sx
-            // int nexp = (int) llroundf(log2f(fmaxf(1e-12f, 1.0f / in_scale)));
-            // if (nexp < 0) nexp = 0; if (nexp > 30) nexp = 30;
             int nexp =31;
 
             // 指数自变量裁剪，避免下溢
-            const int32_t v_clip_min = (int32_t) ceilf(-8.0f / in_scale) + (int32_t) in_zp;
-            const int32_t v_clip_max = (int32_t) ceilf(8.0f / in_scale) + (int32_t) in_zp;
-            const int32_t v_submax = v_submax_raw < v_clip_min ? v_clip_min : (v_submax_raw > 0 ? v_clip_max : v_submax_raw);
-            const int32_t neg_qmax = -global_max;
-            const int32_t neg_qmax_clip = neg_qmax < v_clip_min ? v_clip_min : (neg_qmax > 0 ? v_clip_max : neg_qmax);
+            int32_t v_submax;
+            const int64_t i_int = (int64_t) floorf(-1.0f / in_scale);
+
+            // x_int = max(x_int, n * i_int)
+            const int64_t min_x_ = nexp * i_int;
+            if (neg_qmax < min_x_ ){
+                 v_submax = v_submax_raw < v_clip_min ? v_clip_min : (v_submax_raw > 0 ? v_clip_max : v_submax_raw);
+            }
+            else{
+                v_submax = v_submax_raw;
+            }
 
             // 近似 e^{S_x*Q} 和 e^{S_x*(-Q_max)}，
-            const auto [y0, k0] = ggml_int_exp_shift_i32(v_submax, in_scale, nexp);
-            const auto [y1, k1] = ggml_int_exp_shift_i32(neg_qmax, in_scale, nexp);
+            int64_t y0 = ggml_int_exp_shift_i32(v_submax, in_scale, nexp);
+            int64_t y1 = ggml_int_exp_shift_i32(neg_qmax, in_scale, nexp);
 
             const int64_t denom = (int64_t) y0 + (int64_t) y1;
             const int64_t z0 = ((int64_t) scale_factor1 * (int64_t) y0 ) / denom;
