@@ -1227,10 +1227,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{96, 10, 1, 1}, 8.0f));
     
     // 中等范围测试
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 5, 1, 1}, 10.0f));
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 8, 1, 1}, 30.0f));
     test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 5, 1, 1}, 50.0f));
     test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 8, 1, 1}, 80.0f));
     
-    // 大范围测试 (挑战极限)
+    // // 大范围测试 (挑战极限)
     test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 4, 1, 1}, 150.0f));
     test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{32, 4, 1, 1}, 200.0f));
 
