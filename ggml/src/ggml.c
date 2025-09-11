@@ -6290,25 +6290,25 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
                 // 特殊处理silu操作
                 if (uop == GGML_UNARY_OP_SILU && node->src[0] != NULL) {
                     // 从src[0]获取ffn_gate名称并进行转换
-                    const char* gate_name_raw = node->src[0]->name;
-                    if (gate_name_raw != NULL && strncmp(gate_name_raw, "ffn_gate-", 9) == 0) {
-                        const char* num = gate_name_raw + 9;
-                        char gate_name[256];
-                        snprintf(gate_name, sizeof(gate_name), "blk.%s.ffn_gate", num);
+                    // const char* gate_name_raw = node->src[0]->name;
+                    // if (gate_name_raw != NULL && strncmp(gate_name_raw, "ffn_gate-", 9) == 0) {
+                    //     const char* num = gate_name_raw + 9;
+                    //     char gate_name[256];
+                    //     snprintf(gate_name, sizeof(gate_name), "blk.%s.ffn_gate", num);
                         
-                        char gate_quant_name[512];
-                        snprintf(gate_quant_name, sizeof(gate_quant_name), "%s.output_act_fake_quant", gate_name);
+                    //     char gate_quant_name[512];
+                    //     snprintf(gate_quant_name, sizeof(gate_quant_name), "%s.output_act_fake_quant", gate_name);
                         
-                        for (int j = 0; j < n_qinfos; j++) {
-                            if (strstr(names[j], gate_quant_name) != NULL) {
-                                qinfo->input_scales[0] = scales[j];
-                                qinfo->input_zero_points[0] = zero_points[j];
-                                GGML_LOG_DEBUG("%s: silu input qinfo from ffn_gate: %s, scale: %.6f, zp: %d\n",
-                                    __func__, gate_quant_name, scales[j], zero_points[j]);
-                                break;
-                            }
-                        }
-                    }
+                    //     for (int j = 0; j < n_qinfos; j++) {
+                    //         if (strstr(names[j], gate_quant_name) != NULL) {
+                    //             qinfo->input_scales[0] = scales[j];
+                    //             qinfo->input_zero_points[0] = zero_points[j];
+                    //             GGML_LOG_DEBUG("%s: silu input qinfo from ffn_gate: %s, scale: %.6f, zp: %d\n",
+                    //                 __func__, gate_quant_name, scales[j], zero_points[j]);
+                    //             break;
+                    //         }
+                    //     }
+                    // }
 
                     // 原有逻辑处理输出量化信息
                     char expected_name[256];
@@ -6319,6 +6319,8 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
                         strncpy(expected_name, node->name, sizeof(expected_name) - 1);
                         expected_name[sizeof(expected_name) - 1] = '\0';
                     }
+                    GGML_LOG_DEBUG("%s: expected_name : %s\n",
+                                        __func__, expected_name);
                     
                     for (int j = 0; j < n_qinfos; j++) {
                         const char* quant_name = names[j];
@@ -6332,13 +6334,15 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
                                 GGML_LOG_DEBUG("%s: silu output qinfo from : %s, scale: %.6f, zp: %d\n",
                                         __func__, quant_name, scales[j], zero_points[j]);
                             } 
-                            // else if (strstr(quant_name, "input_act_fake_quant") != NULL) {
-                            //     qinfo->input_scales[0] = scales[j];
-                            //     qinfo->input_zero_points[0] = zero_points[j];
-                            // }
+                            else if (strstr(quant_name, "input_act_fake_quant") != NULL) {
+                                qinfo->input_scales[0] = scales[j];
+                                qinfo->input_zero_points[0] = zero_points[j];
+                                GGML_LOG_DEBUG("%s: silu input from : %s, scale: %.6f, zp: %d\n",
+                                        __func__, quant_name, scales[j], zero_points[j]);
+                            }
                             
                             cgraph->n_qinfos++;
-                            break;
+                            // break;
                         }
                     }
                 }
