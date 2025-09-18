@@ -350,6 +350,9 @@ struct llama_model {
     struct ggml_tensor * conv1d   = nullptr;
     struct ggml_tensor * conv1d_b = nullptr;
 
+    // lookup table
+    struct ggml_tensor * lut_inv = nullptr;
+
     std::vector<llama_layer> layers;
 
     llama_model_params params;
@@ -376,6 +379,9 @@ struct llama_model {
     void load_hparams(llama_model_loader & ml);
     void load_vocab  (llama_model_loader & ml);
     bool load_tensors(llama_model_loader & ml); // returns false if cancelled by progress_callback
+
+    // lookup table
+    void load_luts();
 
     std::string arch_name() const;
     std::string type_name() const;

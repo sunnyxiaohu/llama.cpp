@@ -295,8 +295,10 @@ enum ggml_cgraph_eval_order {
 // 新增：用于单个张量的量化信息
 struct ggml_quant_info {
     char name[256];
-    float scale;       // 量化缩放因子
-    int16_t zero_point; // 量化零点 (通常用于int8量化)
+    float scale;       // 输出量化缩放因子
+    int16_t zero_point; // 输出量化零点 (通常用于int8量化)
+    float input_scales[2]; // 输入量化缩放因子
+    int16_t input_zero_points[2]; // 输入量化零点
 };
 
 struct ggml_cgraph {

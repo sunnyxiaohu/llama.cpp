@@ -1306,7 +1306,6 @@ void quantize_row_q4_SA_ref(const float * GGML_RESTRICT x, block_q4_SA * GGML_RE
     assert(k % QK4_SA == 0);
     const int nb = k / QK4_SA;
     static const int qk = QK4_SA;
-
     float scale;
 
     // 自动计算通道参数
@@ -1320,8 +1319,8 @@ void quantize_row_q4_SA_ref(const float * GGML_RESTRICT x, block_q4_SA * GGML_RE
             max  = v;
         }
     }
-    scale  = max / -8; // amax / 7.5
-    // scale = amax / 7.5;
+    // scale  = max / -8; // amax / 7.5
+    scale = amax / 7.5f;
 
     // 处理当前行的每个块
     for (int i = 0; i < nb; i++) {
@@ -1504,7 +1503,8 @@ size_t quantize_q4_SA(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst,
         if (custom_qinfo == NULL) {
             quantize_row_q4_SA_ref(src, (block_q4_SA*)qrow, n_per_row);
         } else {
-            float scale = custom_qinfo[i];
+            float scale = custom_qinfo[2*i];
+            // zero_point = custom_qinfo[2*i + 1];
             block_q4_SA * y = (block_q4_SA *)qrow;
             // 处理当前行的每个块
             for (int j = 0; j < nb; j++) {
@@ -1532,7 +1532,30 @@ size_t quantize_q4_SA(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst,
 
 size_t quantize_q16_SA(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * custom_qinfo) {
     size_t row_size = ggml_row_size(GGML_TYPE_Q16_SA, n_per_row);
-    quantize_row_q16_SA_ref(src, dst, (int64_t)nrow*n_per_row);
+    if (custom_qinfo) {
+        int64_t k = nrow*n_per_row;
+        assert(k % QK16_SA == 0);
+        const int nb = k / QK16_SA;
+        const int quant_min = - (1 << 15);
+        const int quant_max = (1 << 15) - 1;
+
+        const float scale = custom_qinfo[0];
+        const float inv_scale = scale ? 1.0f/scale : 0.0f;
+        const int zero_point = (int)custom_qinfo[1];
+        block_q16_SA * y = (block_q16_SA*) dst;
+        for (int i = 0; i < nb; i++) {
+            y[i].scale = GGML_FP32_TO_FP16(scale);
+            y[i].zero_point = zero_point;
+
+            for (int j = 0; j < QK16_SA; ++j) {
+                const float x0 = src[i*QK16_SA + j]*inv_scale;
+
+                y[i].qs[j] = MAX(MIN(roundf(x0) + zero_point, quant_max), quant_min);
+            }
+        }
+    } else {
+        quantize_row_q16_SA_ref(src, (block_q16_SA*)dst, (int64_t)nrow*n_per_row);
+    }
 
     return nrow * row_size;
 }

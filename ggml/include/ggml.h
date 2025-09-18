@@ -218,14 +218,14 @@
 #define GGML_MAX_DIMS           4
 #define GGML_MAX_PARAMS         2048
 #define GGML_MAX_SRC            10
-#define GGML_MAX_N_THREADS      512
+#define GGML_MAX_N_THREADS      1 // 512
 #define GGML_MAX_OP_PARAMS      64
 
 #ifndef GGML_MAX_NAME
 #   define GGML_MAX_NAME        64
 #endif
 
-#define GGML_DEFAULT_N_THREADS  4
+#define GGML_DEFAULT_N_THREADS  1 // 4
 #define GGML_DEFAULT_GRAPH_SIZE 2048
 
 #if UINTPTR_MAX == 0xFFFFFFFF
@@ -1102,6 +1102,13 @@ extern "C" {
     GGML_API struct ggml_tensor * ggml_rms_norm(
             struct ggml_context * ctx,
             struct ggml_tensor  * a,
+            float                 eps);
+
+    GGML_API struct ggml_tensor * ggml_rms_norm_q(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * a,
+            struct ggml_tensor  * mw,
+            struct ggml_tensor * lut,
             float                 eps);
 
     GGML_API struct ggml_tensor * ggml_rms_norm_inplace(
@@ -2208,6 +2215,11 @@ extern "C" {
     GGML_API struct ggml_threadpool_params ggml_threadpool_params_default(int n_threads);
     GGML_API void                          ggml_threadpool_params_init   (struct ggml_threadpool_params * p, int n_threads);
     GGML_API bool                          ggml_threadpool_params_match  (const struct ggml_threadpool_params * p0, const struct ggml_threadpool_params * p1);
+
+    typedef struct {
+        int16_t m16;    // 尾数因子 (M16)
+        int16_t exp;    // 归一化指数
+    } lut_cell_t;
 
 #ifdef  __cplusplus
 }

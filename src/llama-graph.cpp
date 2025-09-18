@@ -537,6 +537,57 @@ ggml_tensor * llm_graph_context::build_norm(
          ggml_tensor * mb,
        llm_norm_type   type,
                  int   il) const {
+
+    switch (type) {
+        case LLM_NORM:       cur = ggml_norm    (ctx0, cur, hparams.f_norm_eps);     break;
+        case LLM_NORM_RMS:   cur = ggml_rms_norm(ctx0, cur, hparams.f_norm_rms_eps); break;
+        case LLM_NORM_GROUP:
+            {
+                cur = ggml_reshape_3d(ctx0, cur, cur->ne[0], 1, cur->ne[1]);
+                cur = ggml_group_norm(ctx0, cur, hparams.n_norm_groups, hparams.f_norm_group_eps);
+                cur = ggml_reshape_2d(ctx0, cur, cur->ne[0],    cur->ne[2]);
+            } break;
+    }
+
+    if (mw || mb) {
+        cb(cur, "norm", il);
+    }
+
+    if (mw) {
+        cur = ggml_mul(ctx0, cur, mw);
+        if (mb) {
+            cb(cur, "norm_w", il);
+        }
+    }
+
+    if (mb) {
+        cur = ggml_add(ctx0, cur, mb);
+    }
+
+    return cur;
+}
+
+ggml_tensor * llm_graph_context::build_norm_lut(
+         ggml_tensor * cur,
+         ggml_tensor * mw,
+         ggml_tensor * mb,
+         ggml_tensor * lut,
+       llm_norm_type   type,
+                 int   il) const {
+    // TDL: 后续把多余的量化伪量化节点去掉后，这里可以按cur的类型来判断
+    if (type == LLM_NORM_RMS && (mw->type == GGML_TYPE_Q4_SA || mw->type == GGML_TYPE_Q16_SA)) {
+        GGML_ASSERT(mb == NULL);
+        // struct ggml_tensor * src0_cpy = ggml_new_tensor(ctx0, GGML_TYPE_Q16_SA, 4, cur->ne);
+        // cur = ggml_cpy(ctx0, cur, src0_cpy);
+
+        cur = ggml_rms_norm_q(ctx0, cur, mw, lut, hparams.f_norm_rms_eps);
+
+        struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
+        cur = ggml_cpy(ctx0, cur, result_cpy);
+        // cur = ggml_rms_norm(ctx0, cur, hparams.f_norm_rms_eps);
+        return cur;
+    }
+
     switch (type) {
         case LLM_NORM:       cur = ggml_norm    (ctx0, cur, hparams.f_norm_eps);     break;
         case LLM_NORM_RMS:   cur = ggml_rms_norm(ctx0, cur, hparams.f_norm_rms_eps); break;
