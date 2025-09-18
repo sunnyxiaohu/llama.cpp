@@ -3474,7 +3474,7 @@ static void ggml_compute_forward_rms_norm_q(
         memcpy(&src0_scale, (float *) src0->op_params + 0, sizeof(float));
         memcpy(&src0_zp, (float *) src0->op_params + 1, sizeof(float));
         float custom_qinfo[] = {src0_scale, src0_zp};
-        size_t new_size = ggml_quantize_chunk(GGML_TYPE_Q16_SA, (float *)(char *)src0->data, wdata, 0, ne01*ne02*ne03, ne00, NULL, custom_qinfo);
+        size_t new_size = ggml_quantize_chunk(GGML_TYPE_Q16_SA, (float *)(char *)src0->data, wdata, 0, 1, ne00*ne01*ne02*ne03, NULL, custom_qinfo);
     } else {
         wdata = (char *)src0->data;
     }
