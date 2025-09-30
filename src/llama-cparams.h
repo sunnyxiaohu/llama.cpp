@@ -13,6 +13,7 @@ struct llama_cparams {
     uint32_t n_seq_max;
     int      n_threads;       // number of threads to use for generation
     int      n_threads_batch; // number of threads to use for batch processing
+	int32_t n_print 			  =    -1; 
 
     float rope_freq_base;
     float rope_freq_scale;
