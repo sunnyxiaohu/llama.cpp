@@ -13924,14 +13924,18 @@ void ggml_vec_dot_q4_SA_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const vo
     *s = sumf;
 }
 
-void ggml_vec_dot_q4_SA_q16_SA(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+// jb, block_q16_SA中的第几个qs, 暂时存在bs中 
+
+void ggml_vec_dot_q4_SA_q16_SA(int n, void * s2, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     const int qk = QK16_SA;
     const int nb = n / qk;
+	int jb = bs; 
 
     assert(n % qk == 0);
 
     const block_q4_SA * GGML_RESTRICT x = vx;
     const block_q16_SA * GGML_RESTRICT y = vy;
+	block_q16_SA *  s = s2; 
 
     int ib = 0;
     float sumf = 0.0;
@@ -13952,10 +13956,27 @@ void ggml_vec_dot_q4_SA_q16_SA(int n, float * GGML_RESTRICT s, size_t bs, const 
 
         int sumi = sumi0 + sumi1 - (bsum * y[ib].zero_point);
         sumf += sumi*GGML_FP16_TO_FP32(x[ib].scale)*GGML_FP16_TO_FP32(y[ib].scale);
-        // sumf += MIN(65535, (int16_t)(sumi*GGML_FP16_TO_FP32(x[ib].scale)*GGML_FP16_TO_FP32(y[ib].scale)/GGML_FP16_TO_FP32(s_s) + 0.5f) + s_z);
+
     }
 
-    *s = sumf;
+	//printf("sumf: %f ",sumf);
+	
+	const float scale = GGML_FP16_TO_FP32(s->scale);
+	const int16_t zero_point = s->zero_point;
+	#if 1
+	const int v = roundf(sumf / scale) + zero_point;
+	#else
+	int exp_n;
+	const float norm_factor0 = frexp(sumf/ scale, &exp_n);
+    //const int16_t fixed_factor0_i16 = (int16_t)(norm_factor0 * (1LL << 15) + 0.5f);
+	
+	const int v = fixed_factor0_i16 + zero_point;
+	#endif
+	
+	s->qs[jb] = MAX(MIN(v, (1 << 15) - 1), - (1 << 15));
+	
+	//printf("s: %f, zp: %d, qs: %d,out1:%f\n", GGML_FP16_TO_FP32(s->scale), s->zero_point,s->qs[jb], (float)(s->qs[jb] - s->zero_point) * GGML_FP16_TO_FP32(s->scale));
+
 }
 
 void ggml_vec_dot_q16_SA_q16_SA(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
