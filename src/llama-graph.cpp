@@ -632,7 +632,8 @@ ggml_tensor * llm_graph_context::build_ffn(
      llm_ffn_op_type   type_op,
    llm_ffn_gate_type   type_gate,
                  int   il,
-             const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name) const {
+             const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name,
+              ggml_tensor * lut) const {
     ggml_tensor * tmp = up ? build_lora_mm(up, cur) : cur;
     cb(tmp, "ffn_up", il);
 
@@ -704,7 +705,7 @@ ggml_tensor * llm_graph_context::build_ffn(
                 
                 // 如果包含 'act_fn' 的量化信息，使用 ggml_silu_q
                 if (has_act_fn_qinfo || cur->type == GGML_TYPE_Q4_SA || cur->type == GGML_TYPE_Q16_SA) {    
-                    cur = ggml_silu_q(ctx0, cur);
+                    cur = ggml_silu_q(ctx0, cur,lut);
                     cb(cur, "ffn_silu", il);
 
                     if (cur->type == GGML_TYPE_Q16_SA) {
