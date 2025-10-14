@@ -1410,6 +1410,8 @@ UseGgmlGemm1:;
                     size_t bs = ggml_blck_size(vec_dot_type);
                     int64_t ne10_block_start = (ith * ne10/bs) / nth;
                     int64_t ne10_block_end   = ((ith + 1) * ne10/bs) / nth;
+					//printf("ne10_block_start: %d, ne10_block_end: %d\n", ne10_block_start, ne10_block_end);
+					/*
 					if(vec_dot_type == GGML_TYPE_Q16_SA){
 						ggml_quantize_chunk(GGML_TYPE_Q16_SA, 
 						(float *)((char *) src1->data + i13*nb13 + i12*nb12 + i11*nb11 + ne10_block_start*bs*nb10), 
@@ -1417,7 +1419,8 @@ UseGgmlGemm1:;
 						0, 1, 
 						(ne10_block_end - ne10_block_start) * bs, 
 						NULL, custom_qinfo);
-					}else{
+					}else*/
+						{
                     from_float((float *)((char *) src1->data + i13*nb13 + i12*nb12 + i11*nb11 + ne10_block_start*bs*nb10),
                                (void *)               (wdata + i13*nbw3 + i12*nbw2 + i11*nbw1 + ne10_block_start*nbw0),
                                (ne10_block_end - ne10_block_start) * bs);
