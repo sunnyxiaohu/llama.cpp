@@ -3148,20 +3148,20 @@ inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q1
             const int64_t denom = (int64_t) y0 + (int64_t) y1;
 
             // 动态计算 shift_bit_div（逐元素精确计算）
-            int shift_bit_div = 0;
-            uint16_t shifted_denom;
-            uint64_t temp_denom = denom;
-            while (temp_denom > 65535) {
-                temp_denom >>= 1;
-                shift_bit_div++;
-            }
-            float div_factor = 1.0f / (1LL << shift_bit_div);
-            shifted_denom = (uint16_t)temp_denom;
+            // int shift_bit_div = 0;
+            // uint16_t shifted_denom;
+            // uint64_t temp_denom = denom;
+            // while (temp_denom > 65535) {
+            //     temp_denom >>= 1;
+            //     shift_bit_div++;
+            // }
+            // float div_factor = 1.0f / (1LL << shift_bit_div);
+            // shifted_denom = (uint16_t)temp_denom;
             
-            GGML_ASSERT(min_value <= shifted_denom);
-            GGML_ASSERT(shifted_denom <= max_value);
-            const int16_t denom_inv_i16 = lut[shifted_denom-min_value].m16;
-            const int16_t denom_inv_exp_n = lut[shifted_denom-min_value].exp;
+            // GGML_ASSERT(min_value <= shifted_denom);
+            // GGML_ASSERT(shifted_denom <= max_value);
+            // const int16_t denom_inv_i16 = lut[shifted_denom-min_value].m16;
+            // const int16_t denom_inv_exp_n = lut[shifted_denom-min_value].exp;
 
             // 计算 z0（sigmoid ratio）
             // const int64_t z0 = (y0 * denom_inv_i16+(1LL << (14 - denom_inv_exp_n))) >> (15 - denom_inv_exp_n);
