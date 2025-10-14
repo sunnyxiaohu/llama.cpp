@@ -13926,6 +13926,8 @@ void ggml_vec_dot_q4_SA_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const vo
 
 // jb, block_q16_SA中的第几个qs, 暂时存在bs中 
 
+#define SCALE_NO_FIXED 1
+
 void ggml_vec_dot_q4_SA_q16_SA(int n, void * s2, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     const int qk = QK16_SA;
     const int nb = n / qk;
@@ -13958,11 +13960,10 @@ void ggml_vec_dot_q4_SA_q16_SA(int n, void * s2, size_t bs, const void * GGML_RE
 
         int sumi = sumi0 + sumi1 - (bsum * y[ib].zero_point);
 
-		#if 0
+		#ifdef SCALE_NO_FIXED
         sumf += sumi*GGML_FP16_TO_FP32(x[ib].scale)*GGML_FP16_TO_FP32(y[ib].scale);
 		#else
 		sumf += sumi*GGML_FP16_TO_FP32(x[ib].scale);
-		#endif
 
 		y0 = roundf(sumf);
 		const float gamma_scale = GGML_FP16_TO_FP32(y[ib].scale);
@@ -13971,6 +13972,8 @@ void ggml_vec_dot_q4_SA_q16_SA(int n, void * s2, size_t bs, const void * GGML_RE
 		const float norm_factor0 = frexp(gamma_scale/out_scale, &exp_n);
 		const int16_t fixed_factor0_i16 = (int16_t)(norm_factor0 * (1LL << 15) + 0.5f);
 		y0 = (y0 * fixed_factor0_i16 + (1LL << (14 - exp_n))) >> (15 - exp_n);
+		
+		#endif
 
     }
 
@@ -13980,7 +13983,7 @@ void ggml_vec_dot_q4_SA_q16_SA(int n, void * s2, size_t bs, const void * GGML_RE
 	const int16_t zero_point = s->zero_point;
 	int v;
 
-	#if 0
+	#ifdef SCALE_NO_FIXED
 	v= roundf(sumf / scale) + zero_point;
 	#else
 	v= y0+ zero_point;
