@@ -1,2 +1,0 @@
-./build/bin/llama-quantize --output-tensor-type Q4_SA --custom-qinfo /alg-data/gpt/datas/code-data/model_sa/qwen3-4b_ptq_debug_qinfo.json  /alg-data/gpt/datas/code-data/model_sa/qwen3-4b_ptq_debug.gguf /alg-data/gpt/datas/code-data/model_sa/qwen3-4b_ptq_debug-Q4_SA.gguf Q4_SA
-# ./build/bin/llama-quantize --output-tensor-type Q4_0   /alg-data/gpt/datas/code-data/model_sa/Qwen3-4B.gguf /alg-data/gpt/datas/code-data/model_sa/Qwen3-4B-Q4_0.gguf Q4_0
