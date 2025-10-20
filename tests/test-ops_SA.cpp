@@ -1111,17 +1111,7 @@ struct test_silu_q : public test_case {
         if (type_idx == TYPE_FP32) {
             out = ggml_silu(ctx, a);
         } else {
-            // 构建用于定点除法的查找表 (LUT)，参考 rms_norm 实现
-            const int ltu_min_value = 1;
-            const int ltu_max_value = 65536;
-            const int ltu_size      = ltu_max_value - ltu_min_value + 1;
-            // 以 I32 类型，长度为字节数（元素个数）
-            ggml_tensor * lut_inv = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, (int64_t)ltu_size * (int64_t)sizeof(lut_cell_t));
-            ggml_set_name(lut_inv, "lut_inv");
-            // op_params 存放可用范围，实际数据在 init_callback 中填充
-            lut_inv->op_params[0] = ltu_min_value;
-            lut_inv->op_params[1] = ltu_max_value;
-            out = ggml_silu_q(ctx, a, lut_inv);
+            out = ggml_silu_q(ctx, a);
         }
         ggml_set_name(out, "out");
         return out;
@@ -1158,30 +1148,7 @@ struct test_silu_q : public test_case {
                 init_tensor_reference(t2->src[0], t1->src[0]);
                 printf("ctx %d, init %s src0 from ctx %d; ", type2, t2->name, type1);
             }
-            // 初始化 LUT（src1 = lut_inv），参考 rms_norm 实现
-            if (t2->src[1]) {
-                const int ltu_min_value = 1;
-                const int ltu_max_value = 65536;
-                const int ltu_size      = ltu_max_value - ltu_min_value + 1;
-                lut_cell_t ltu[ltu_size];
-                for (int x = ltu_min_value; x <= ltu_max_value; x++) {
-                    double inv = 1.0 / (double)x;
-                    int exp_n;
-                    double m0 = frexp(inv, &exp_n);
-                    double scaled = m0 * (double)(1ULL << 15);
-                    int16_t m16;
-                    if (scaled < (double)INT16_MAX) {
-                        m16 = (int16_t)llround(scaled);
-                    } else {
-                        m16 = INT16_MAX;
-                    }
-                    ltu[x - ltu_min_value] = { (int16_t)m16, (int16_t)exp_n };
-                }
-                t2->src[1]->op_params[0] = ltu_min_value;
-                t2->src[1]->op_params[1] = ltu_max_value;
-                ggml_backend_tensor_set(t2->src[1], (void *)ltu, 0, (size_t)ltu_size * sizeof(lut_cell_t));
-                printf("ctx %d, init %s src1 LUT[%d,%d]; ", type2, t2->name, ltu_min_value, ltu_max_value);
-            }
+            
             if (t1 && t2) {
                 init_tensor_reference(t2, t1);
                 printf("ctx %d, init %s dst from ctx %d; ", type2, t2->name, type1);

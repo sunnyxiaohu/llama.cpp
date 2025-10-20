@@ -7144,7 +7144,7 @@ struct llm_build_qwen3 : public llm_graph_context {
                     model.layers[il].ffn_gate, NULL, NULL,
                     model.layers[il].ffn_down, NULL, NULL,
                     NULL,
-                    LLM_FFN_SILU, LLM_FFN_PAR, il, &model.act_qinfos_by_name,model.lut_inv);
+                    LLM_FFN_SILU, LLM_FFN_PAR, il, &model.act_qinfos_by_name);
             cb(cur, "ffn_out", il);
 
             cur = ggml_add(ctx0, cur, ffn_inp);

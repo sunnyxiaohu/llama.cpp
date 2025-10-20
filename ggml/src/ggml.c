@@ -2594,8 +2594,7 @@ struct ggml_tensor * ggml_silu(
 
 struct ggml_tensor * ggml_silu_q(
         struct ggml_context * ctx,
-        struct ggml_tensor  * a,
-        struct ggml_tensor  * lut) {
+        struct ggml_tensor  * a) {
     GGML_ASSERT(ggml_is_contiguous_1(a));
     enum ggml_type tensor_type;
     struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_Q16_SA, 4, a->ne);
@@ -2603,9 +2602,7 @@ struct ggml_tensor * ggml_silu_q(
     ggml_set_op_params_i32(result, 0, (int32_t) GGML_UNARY_OP_SILU);
 
     result->op     = GGML_OP_UNARY;
-    // memcpy(result->name, "act_fn", sizeof(result->name));
     result->src[0] = a;
-    result->src[1] = lut;
 
     return result;
 }

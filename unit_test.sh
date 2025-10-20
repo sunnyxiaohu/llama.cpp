@@ -1,1 +1,0 @@
-./build/bin/test-ops_SA -o SILU

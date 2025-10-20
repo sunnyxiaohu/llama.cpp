@@ -500,7 +500,7 @@ struct llm_graph_context {
          llm_ffn_op_type   type_op,
        llm_ffn_gate_type   type_gate,
                      int   il,
-             const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name = nullptr,ggml_tensor * lut = nullptr) const;
+             const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name = nullptr) const;
 
     ggml_tensor * build_moe_ffn(
              ggml_tensor * cur,
