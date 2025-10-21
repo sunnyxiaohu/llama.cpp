@@ -13926,7 +13926,7 @@ void ggml_vec_dot_q4_SA_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const vo
 
 // jb, block_q16_SA中的第几个qs, 暂时存在bs中 
 
-#define SCALE_NO_FIXED 1
+//#define SCALE_NO_FIXED 1
 
 void ggml_vec_dot_q4_SA_q16_SA(int n, void * s2, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     const int qk = QK16_SA;
@@ -13942,6 +13942,9 @@ void ggml_vec_dot_q4_SA_q16_SA(int n, void * s2, size_t bs, const void * GGML_RE
     int ib = 0;
     float sumf = 0.0;
 	int64_t y0;
+	clock_t start, end;
+	   double cpu_time_used;
+	
 
 
     for (; ib < nb; ++ib) {
@@ -13960,20 +13963,31 @@ void ggml_vec_dot_q4_SA_q16_SA(int n, void * s2, size_t bs, const void * GGML_RE
 
         int sumi = sumi0 + sumi1 - (bsum * y[ib].zero_point);
 
+		//printf("%d\n", sumi);
+
+		//printf("%d, %f, %f\n", ib, GGML_FP16_TO_FP32(x[ib].scale), GGML_FP16_TO_FP32(y[ib].scale));
+
+		//printf("x: %f, y: %f\n", GGML_FP16_TO_FP32(x[ib].scale),GGML_FP16_TO_FP32(y[ib].scale));
+
 		#ifdef SCALE_NO_FIXED
         sumf += sumi*GGML_FP16_TO_FP32(x[ib].scale)*GGML_FP16_TO_FP32(y[ib].scale);
 		#else
-		sumf += sumi*GGML_FP16_TO_FP32(x[ib].scale);
+		sumf += sumi;
 
 		y0 = roundf(sumf);
-		const float gamma_scale = GGML_FP16_TO_FP32(y[ib].scale);
+		const float gamma_scale = GGML_FP16_TO_FP32(y[ib].scale)*GGML_FP16_TO_FP32(x[ib].scale);
 		const float out_scale = GGML_FP16_TO_FP32(s->scale);
 		int exp_n;
 		const float norm_factor0 = frexp(gamma_scale/out_scale, &exp_n);
 		const int16_t fixed_factor0_i16 = (int16_t)(norm_factor0 * (1LL << 15) + 0.5f);
 		y0 = (y0 * fixed_factor0_i16 + (1LL << (14 - exp_n))) >> (15 - exp_n);
+
+		//printf("y0: %d\n", y0);
 		
 		#endif
+
+		
+		//printf("t: %f ms\n", cpu_time_used*1000);
 
     }
 
@@ -13985,14 +13999,17 @@ void ggml_vec_dot_q4_SA_q16_SA(int n, void * s2, size_t bs, const void * GGML_RE
 
 	#ifdef SCALE_NO_FIXED
 	v= roundf(sumf / scale) + zero_point;
+
+	//printf("v: %d \n",v);
 	#else
 	v= y0+ zero_point;
+
+	//printf("v: %d \n",v);
 	#endif
 	
 	s->qs[jb] = (int64_t)(MAX(MIN(v, (1 << 15) - 1), - (1 << 15)));
-	
 	//printf("s: %f, zp: %d, qs: %d,out1:%f\n", GGML_FP16_TO_FP32(s->scale), s->zero_point,s->qs[jb], (float)(s->qs[jb] - s->zero_point) * GGML_FP16_TO_FP32(s->scale));
-
+	//exit(0);
 }
 
 void ggml_vec_dot_q16_SA_q16_SA(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {

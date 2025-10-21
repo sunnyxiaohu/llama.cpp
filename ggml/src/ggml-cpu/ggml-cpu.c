@@ -1278,7 +1278,11 @@ static void ggml_compute_forward_mul_mat_one_chunk(
 						block_q16_SA* dst_col1 = (block_q16_SA*)dst_col;
 						const int ib = ir0	/ ggml_blck_size(dst->type);  // 第几个block_q16_SA
 						const int jb = ir0	% ggml_blck_size(dst->type);; // block_q16_SA中的第几个qs
-										
+						
+						//block_q16_SA out_data;	
+						
+						//block_q16_SA out_data1;	
+						//memcpy(&out_data, &dst_col1[ib], sizeof(block_q16_SA));
 						vec_dot(ne00,										// n		长度
 										&dst_col1[ib],								// s		目标 float
 										jb,
@@ -1289,7 +1293,12 @@ static void ggml_compute_forward_mul_mat_one_chunk(
 										(num_rows_per_vec_dot > 1 ? src1_col_stride : 0),  // by,0	
 										num_rows_per_vec_dot);							// nrc	
 										
-						float out = (float)(dst_col1[ib].qs[jb] - dst_col1[ib].zero_point) * GGML_FP16_TO_FP32(dst_col1[ib].scale);
+						//float out = (float)(dst_col1[ib].qs[jb] - dst_col1[ib].zero_point) * GGML_FP16_TO_FP32(dst_col1[ib].scale);
+
+						//memcpy(&out_data, &dst_col1[ib],sizeof(block_q16_SA));
+						
+						//memcpy(&out_data, &dst_col1[ib],sizeof(block_q16_SA));
+						//memcpy(&out_data, &dst_col1[ib],sizeof(block_q16_SA));
 						//printf("q: ir0: %d,  iir0 + blck_0: %d, out[%d]: %f\n", ir0,  iir0 + blck_0, ir0 - iir0, out);										
 					}
                 }
@@ -1411,7 +1420,7 @@ UseGgmlGemm1:;
                     int64_t ne10_block_start = (ith * ne10/bs) / nth;
                     int64_t ne10_block_end   = ((ith + 1) * ne10/bs) / nth;
 					//printf("ne10_block_start: %d, ne10_block_end: %d\n", ne10_block_start, ne10_block_end);
-					/*
+					
 					if(vec_dot_type == GGML_TYPE_Q16_SA){
 						ggml_quantize_chunk(GGML_TYPE_Q16_SA, 
 						(float *)((char *) src1->data + i13*nb13 + i12*nb12 + i11*nb11 + ne10_block_start*bs*nb10), 
@@ -1419,7 +1428,7 @@ UseGgmlGemm1:;
 						0, 1, 
 						(ne10_block_end - ne10_block_start) * bs, 
 						NULL, custom_qinfo);
-					}else*/
+					}else
 						{
                     from_float((float *)((char *) src1->data + i13*nb13 + i12*nb12 + i11*nb11 + ne10_block_start*bs*nb10),
                                (void *)               (wdata + i13*nbw3 + i12*nbw2 + i11*nbw1 + ne10_block_start*nbw0),
@@ -1498,6 +1507,14 @@ UseGgmlGemm2:;
     // The first chunk comes from our thread_id, the rest will get auto-assigned.
     int current_chunk = ith;
 
+
+
+	
+	  
+	
+
+	
+
     while (current_chunk < nchunk0 * nchunk1) {
         const int64_t ith0 = current_chunk % nchunk0;
         const int64_t ith1 = current_chunk / nchunk0;
@@ -1516,14 +1533,22 @@ UseGgmlGemm2:;
         if ((nr0 % 2 != 0) || (ne11 % 2 != 0) || ((ir0_end - ir0_start) % 2 != 0) || ((ir1_end - ir1_start) % 2 != 0)) {
             num_rows_per_vec_dot = 1;
         }
+		
+
+		
         ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, num_rows_per_vec_dot, ir0_start, ir0_end, ir1_start, ir1_end);
+
+
 
         if (nth >= nchunk0 * nchunk1) {
             break;
         }
 
+		//printf("current_chunk: %d\n", current_chunk);
         current_chunk = atomic_fetch_add_explicit(&params->threadpool->current_chunk, 1, memory_order_relaxed);
     }
+
+	//exit(0);
 }
 
 // ggml_compute_forward_mul_mat_id
