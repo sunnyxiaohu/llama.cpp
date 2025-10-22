@@ -2871,7 +2871,7 @@ struct ggml_cplan ggml_graph_plan(
                 case GGML_OP_UNARY:
                     {
                         enum ggml_unary_op uop = ggml_get_unary_op(node);
-                        if (uop == GGML_UNARY_OP_SILU && node->src[0]->type == GGML_TYPE_F32) {
+                        if (uop == GGML_UNARY_OP_SILU && node->src[0]->type == GGML_TYPE_F32 && node->type == GGML_TYPE_Q16_SA) {
                             cur = ggml_row_size(GGML_TYPE_Q16_SA, ggml_nelements(node->src[0])) * n_tasks;
                         }
                     } break;

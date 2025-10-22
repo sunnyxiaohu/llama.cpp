@@ -3021,6 +3021,39 @@ inline static int64_t ggml_int_exp_shift_i32(int64_t x_int, float scaling_factor
     return exp_scaled;
 }
 
+
+inline static std::pair<int64_t, float> ggml_int_polynomial(int64_t x_int, float scaling_factor) {
+    float   a                = 0.35815147f;
+    float   b                = 0.96963238f;
+    float   c                = 1.0f;
+    float   bb               = b / a;
+    float   cc               = c / a;
+    int64_t b_int            = (int64_t) floorf(bb / scaling_factor);
+    int64_t c_int            = (int64_t) floorf(cc / (scaling_factor * scaling_factor));
+    int64_t z                = x_int + b_int;
+    z                        = x_int * z;
+    z                        = z + c_int;
+    float scaling_factor_out = a * scaling_factor * scaling_factor;
+    return { z, scaling_factor_out };
+}
+
+inline static int64_t ggml_int_exp_shift_ibert(int32_t x_int, float scaling_factor, int nexp) {
+    int32_t       x0_int = (int32_t) floorf(-0.6931f / scaling_factor);  // -ln2/s
+    const int64_t min_x  = nexp * x0_int;
+    if (x_int < min_x) {
+        x_int = min_x;
+    }
+    int32_t z                 = (int32_t) floorf(x_int / x0_int);  // q/s_x
+    int32_t p                 = x_int - x0_int * z;
+    auto [exp_int, p_scale]   = ggml_int_polynomial(p, scaling_factor);
+    const int32_t k           = nexp - z;
+    int64_t       exp_scaled  = std::max<int64_t>(exp_int << k, 0);
+    const int64_t n_scale     = 1LL << nexp;
+    float         inv_n_scale = 1.0f / n_scale;
+    float         exp_scale   = p_scale * inv_n_scale;
+    return exp_scaled;
+}
+
 inline static void ggml_vec_silu_q_fp32(const int n, block_q16_SA * y, const block_q16_SA * x) {
     const int qk = QK16_SA;
     const int nb = n / qk;
@@ -3113,8 +3146,8 @@ inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q1
     const float   out_scale = GGML_FP16_TO_FP32(y[0].scale);
     const int16_t out_zp    = y[0].zero_point;
 
-    const int64_t scale_factor1 = 1LL << 15;//15是经验值
-    float         scale_factor2 = 1.0f / scale_factor1;
+    const int64_t scale_factor = 1LL << 15;//15是经验值
+    float         scale_factor_inv = 1.0f / scale_factor;
 
     //对输入scale大小进行判断，15是经验值，可以适当调整
     const float min = -15.0f;
@@ -3126,7 +3159,7 @@ inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q1
     const int32_t global_max_ =
         global_max < v_clip_min ? v_clip_min : (global_max > v_clip_max ? v_clip_max : global_max);
     const int32_t neg_qmax = -std::abs(global_max_);
-    int           nexp     = 31;
+    int           nexp     = 31;//经验值
 
 
     // 预计算 y1（所有元素共享）近似e^{S_x*(-Q_max)}
@@ -3144,13 +3177,13 @@ inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q1
             const int64_t denom = (int64_t) y0 + (int64_t) y1;
 
             // 计算 z0（sigmoid），乘以大数保证精度
-            const uint64_t z0 = ggml_uint64_div(y0*scale_factor1, denom);
+            const uint64_t z0 = ggml_uint64_div(y0*scale_factor, denom);
 
             const int64_t product = (int64_t) v * z0;
             
             // 计算缩放因子（考虑 乘以大数后的缩放）
             int exp_n;
-            const float norm_factor = frexp(in_scale*scale_factor2/out_scale, &exp_n);
+            const float norm_factor = frexp(in_scale*scale_factor_inv/out_scale, &exp_n);
             const int16_t fixed_factor_i16 = static_cast<int16_t>(norm_factor * (1LL << 15) + 0.5f);
 
             // 反量化并重量化到输出
@@ -3162,37 +3195,7 @@ inline static void ggml_vec_silu_q(const int n, block_q16_SA * y, const block_q1
     }
 } 
 
-inline static std::pair<int64_t, float> ggml_int_polynomial(int64_t x_int, float scaling_factor) {
-    float   a                = 0.35815147f;
-    float   b                = 0.96963238f;
-    float   c                = 1.0f;
-    float   bb               = b / a;
-    float   cc               = c / a;
-    int64_t b_int            = (int64_t) floorf(bb / scaling_factor);
-    int64_t c_int            = (int64_t) floorf(cc / (scaling_factor * scaling_factor));
-    int64_t z                = x_int + b_int;
-    z                        = x_int * z;
-    z                        = z + c_int;
-    float scaling_factor_out = a * scaling_factor * scaling_factor;
-    return { z, scaling_factor_out };
-}
 
-inline static int64_t ggml_int_exp_shift_ibert(int32_t x_int, float scaling_factor, int nexp) {
-    int32_t       x0_int = (int32_t) floorf(-0.6931f / scaling_factor);  // -ln2/s
-    const int64_t min_x  = nexp * x0_int;
-    if (x_int < min_x) {
-        x_int = min_x;
-    }
-    int32_t z                 = (int32_t) floorf(x_int / x0_int);  // q/s_x
-    int32_t p                 = x_int - x0_int * z;
-    auto [exp_int, p_scale]   = ggml_int_polynomial(p, scaling_factor);
-    const int32_t k           = nexp - z;
-    int64_t       exp_scaled  = std::max<int64_t>(exp_int << k, 0);
-    const int64_t n_scale     = 1LL << nexp;
-    float         inv_n_scale = 1.0f / n_scale;
-    float         exp_scale   = p_scale * inv_n_scale;
-    return exp_scaled;
-}
 
 inline static void ggml_vec_silu_q_v2(const int n, block_q16_SA * y, const block_q16_SA * x, const int32_t global_max) {
     // 常数和块大小
@@ -3206,10 +3209,10 @@ inline static void ggml_vec_silu_q_v2(const int n, block_q16_SA * y, const block
     const float   out_scale = GGML_FP16_TO_FP32(y[0].scale);
     const int16_t out_zp    = y[0].zero_point;
 
-    const int64_t scale_factor1 = 1LL << 15;
-    const float   scale_factor2 = 1.0f / scale_factor1;
+    const int64_t scale_factor = 1LL << 15;//经验值
+    const float   scale_factor_inv = 1.0f / scale_factor;
 
-    const float min = -15.0f;
+    const float min = -15.0f;//经验值
     const float max = 15.0f;
 
     const int32_t v_clip_min = (int32_t) ceilf(min / in_scale);
@@ -3226,25 +3229,38 @@ inline static void ggml_vec_silu_q_v2(const int n, block_q16_SA * y, const block
             const int32_t v_submax_raw = v_ - global_max_;
             // const int32_t v_submax = v_submax_raw < v_clip_min ? v_clip_min : (v_submax_raw > v_clip_max ? v_clip_max : v_submax_raw);
 
-            int nexp = 30;
+            int nexp = 16;//经验值
 
             // 近似 e^{S_x*Q} 和 e^{S_x*(-Q_max)}，
             int64_t       y0    = ggml_int_exp_shift_ibert(v_submax_raw, in_scale, nexp);
             int64_t       y1    = ggml_int_exp_shift_ibert(neg_qmax, in_scale, nexp);
             const int64_t denom = (int64_t) y0 + (int64_t) y1;
-            // const int64_t int_sigmoid = ((int64_t) scale_factor1 * (int64_t) y0) / denom;
 
+            // const int64_t int_sigmoid = (scale_factor * (int64_t) y0) / denom;
             // const int64_t product = (int64_t) v * int_sigmoid;  // v * ratio, 仍在整型定点域内
-            double sig     = (double) y0 / ((double) y0 + (double) y1);
-            double product = (double) v * sig;
+
+            // double sig     = (double) y0 *scale_factor / ((double) y0 + (double) y1);
+            // int64_t product = (double) v * sig;
+
+            const uint64_t z0 = ggml_uint64_div(y0*scale_factor, denom);
+            const int64_t product = (int64_t) v * z0;
 
             // 反量化并重量化到输出：Q_silu = ratio * Q_x * (S_x / S_silu) + Z_silu
-            // const double y_fp = (double) product * (double) in_scale * (double) scale_factor2 / (double) out_scale;
-            const double y_fp = (double) product * (double) in_scale / (double) out_scale;
+            // const double y_fp = (double) product * (double) in_scale * (double) scale_factor_inv / (double) out_scale;
             // const double y_fp = (double) product * (double) in_scale / (double) out_scale;
-            int64_t      y_q  = (int64_t) (y_fp + (y_fp >= 0.0 ? 0.5 : -0.5));  // 四舍五入
+            // int64_t      y_q  = (int64_t) (y_fp + (y_fp >= 0.0 ? 0.5 : -0.5));  // 四舍五入
+            // y_q += (int64_t) out_zp;
+            // y_q         = std::max<int64_t>(INT16_MIN, std::min<int64_t>(INT16_MAX, y_q));
+            // y[ib].qs[j] = static_cast<int16_t>(y_q);
+            // 计算缩放因子（考虑 乘以大数后的缩放）
+            int exp_n;
+            const float norm_factor = frexp(in_scale*scale_factor_inv/out_scale, &exp_n);
+            const int16_t fixed_factor_i16 = static_cast<int16_t>(norm_factor * (1LL << 15) + 0.5f);
+
+            // 反量化并重量化到输出
+            int64_t y_q = ((int64_t)product * fixed_factor_i16+(1LL << (14 - exp_n))) >> (15 - exp_n);
             y_q += (int64_t) out_zp;
-            y_q         = std::max<int64_t>(INT16_MIN, std::min<int64_t>(INT16_MAX, y_q));
+            y_q = std::max<int64_t>(INT16_MIN, std::min<int64_t>(INT16_MAX, y_q));
             y[ib].qs[j] = static_cast<int16_t>(y_q);
         }
     }

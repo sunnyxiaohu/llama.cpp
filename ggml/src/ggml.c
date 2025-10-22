@@ -6283,34 +6283,13 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
             if (!(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_UNARY )) {
                 continue;
             };
+            char expected_name[256];
             if (node->op == GGML_OP_UNARY){
                 enum ggml_unary_op uop = ggml_get_unary_op(node);
                 
                 // 特殊处理silu操作
                 if (uop == GGML_UNARY_OP_SILU && node->src[0] != NULL) {
-                    // 从src[0]获取ffn_gate名称并进行转换
-                    // const char* gate_name_raw = node->src[0]->name;
-                    // if (gate_name_raw != NULL && strncmp(gate_name_raw, "ffn_gate-", 9) == 0) {
-                    //     const char* num = gate_name_raw + 9;
-                    //     char gate_name[256];
-                    //     snprintf(gate_name, sizeof(gate_name), "blk.%s.ffn_gate", num);
-                        
-                    //     char gate_quant_name[512];
-                    //     snprintf(gate_quant_name, sizeof(gate_quant_name), "%s.output_act_fake_quant", gate_name);
-                        
-                    //     for (int j = 0; j < n_qinfos; j++) {
-                    //         if (strstr(names[j], gate_quant_name) != NULL) {
-                    //             qinfo->input_scales[0] = scales[j];
-                    //             qinfo->input_zero_points[0] = zero_points[j];
-                    //             GGML_LOG_DEBUG("%s: silu input qinfo from ffn_gate: %s, scale: %.6f, zp: %d\n",
-                    //                 __func__, gate_quant_name, scales[j], zero_points[j]);
-                    //             break;
-                    //         }
-                    //     }
-                    // }
-
-                    // 原有逻辑处理输出量化信息
-                    char expected_name[256];
+                    // char expected_name[256];
                     if (strncmp(node->name, "ffn_silu-", 9) == 0) {
                         const char* num = node->name + 9;
                         snprintf(expected_name, sizeof(expected_name), "blk.%s.ffn.act_fn", num);
@@ -6321,7 +6300,8 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
                     GGML_LOG_DEBUG("%s: expected_name : %s\n",
                                         __func__, expected_name);
                     
-                    for (int j = 0; j < n_qinfos; j++) {
+                }
+                for (int j = 0; j < n_qinfos; j++) {
                         const char* quant_name = names[j];
                         if (strstr(quant_name, expected_name) != NULL) {
                             strncpy(qinfo->name, quant_name, sizeof(qinfo->name) - 1);
@@ -6330,13 +6310,13 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
                             if (strstr(quant_name, "output_act_fake_quant") != NULL) {
                                 qinfo->scale = scales[j];
                                 qinfo->zero_point = zero_points[j];
-                                GGML_LOG_DEBUG("%s: silu output qinfo from : %s, scale: %.6f, zp: %d\n",
+                                GGML_LOG_DEBUG("%s: act_fn output qinfo from : %s, scale: %.6f, zp: %d\n",
                                         __func__, quant_name, scales[j], zero_points[j]);
                             } 
                             else if (strstr(quant_name, "input_act_fake_quant") != NULL) {
                                 qinfo->input_scales[0] = scales[j];
                                 qinfo->input_zero_points[0] = zero_points[j];
-                                GGML_LOG_DEBUG("%s: silu input from : %s, scale: %.6f, zp: %d\n",
+                                GGML_LOG_DEBUG("%s: act_fn input from : %s, scale: %.6f, zp: %d\n",
                                         __func__, quant_name, scales[j], zero_points[j]);
                             }
                             
@@ -6344,8 +6324,6 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
                             // break;
                         }
                     }
-                }
-                
                 
             }
             else{

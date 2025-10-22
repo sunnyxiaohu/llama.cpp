@@ -1197,7 +1197,7 @@ struct test_silu_q : public test_case {
         }
         ggml_free(type_traits[TYPE_FP32].ctx);
         ggml_free(type_traits[ttype].ctx);
-        return cmp_ok;
+        return ud.ok;
     }
 };
 
