@@ -273,7 +273,7 @@ class ModelBase:
         
         # 用于跟踪已经写入的 MLP 激活函数量化信息，避免重复写入
         written_mlp_acts = set()
-        
+
         for name, data_torch in chain(self.generate_extra_tensors(), self.get_tensors()):
             if not name.endswith((".weight")):
                 continue
@@ -287,23 +287,21 @@ class ModelBase:
                     break
             # prepare weight quantization info
             mod_wq_name = mod_name + ".weight_fake_quant"
-            if mod_wq_name not in custom_qinfo:
-                logger.warning(f"Not found {mod_wq_name} in {self.fcustom_qinfo}")
-                continue
-            qinfo = custom_qinfo[mod_wq_name]
-            idx = 0
-            for new_name, data_torch in (self.modify_tensors(data_torch, name, bid)):
-                if isinstance(qinfo['scale'], list):
-                    qsz = []
-                    for sz in zip(qinfo['scale'], qinfo['zero_point']):
-                        qsz.extend([sz[0][0], float(sz[1][0])])
-                    new_custom_qinfo["qinfos"][new_name] = qsz
-                    assert len(new_custom_qinfo["qinfos"][new_name]) == 2 * data_torch.shape[0], f'Shape MissMatch for {new_name}: {len(new_custom_qinfo["qinfos"][new_name])} vs {data_torch.shape[0]}'
-                else:
-                    new_custom_qinfo["qinfos"][new_name] = [qinfo['scale'], float(qinfo['zero_point'])]
-                idx += 1
-            if idx != 1:
-                logger.warning(f'{mod_name} has {idx} new_names')
+            if mod_wq_name in custom_qinfo:
+                qinfo = custom_qinfo[mod_wq_name]
+                idx = 0
+                for new_name, data_torch in (self.modify_tensors(data_torch, name, bid)):
+                    if isinstance(qinfo['scale'], list):
+                        qsz = []
+                        for sz in zip(qinfo['scale'], qinfo['zero_point']):
+                            qsz.extend([sz[0][0], float(sz[1][0])])
+                        new_custom_qinfo["qinfos"][new_name] = qsz
+                        assert len(new_custom_qinfo["qinfos"][new_name]) == 2 * data_torch.shape[0], f'Shape MissMatch for {new_name}: {len(new_custom_qinfo["qinfos"][new_name])} vs {data_torch.shape[0]}'
+                    else:
+                        new_custom_qinfo["qinfos"][new_name] = [qinfo['scale'], float(qinfo['zero_point'])]
+                    idx += 1
+                if idx != 1:
+                    logger.warning(f'{mod_name} has {idx} new_names')
             
             # prepare activation quantization info
             act_names = ['input_act_fake_quant', 'output_act_fake_quant', 'firstinput_act_fake_quant', 'secondinput_act_fake_quant']
