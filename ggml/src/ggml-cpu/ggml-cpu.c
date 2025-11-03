@@ -2973,10 +2973,14 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
                 // GGML_LOG_INFO("%s: %s, scale: %f, zp: %d\n", __func__, node->name, qinfo->scale, qinfo->zero_point);
             }
             // set input quant info
-            if (node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_MUL_MAT) {
+            if (node->op == GGML_OP_RMS_NORM) {
                 // GGML_ASSERT(node->src0->op_params);
                 float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
                 ggml_set_op_params(node->src[0], input_qinfos, sizeof(input_qinfos));
+            }
+            if (node->op == GGML_OP_MUL_MAT) {
+                float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
+                ggml_set_op_params(node->src[1], input_qinfos, sizeof(input_qinfos));
             }
         }
         ggml_compute_forward(&params, node);
