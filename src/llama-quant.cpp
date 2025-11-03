@@ -856,12 +856,6 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
             quantize = tensor->type != new_type;
         }
 
-		if (name.find("_norm.weight") != std::string::npos) {
-				printf("\n  name: %s, quantize4:%d, new_type : %d\n", name.c_str(),quantize, new_type);
-				new_type = GGML_TYPE_F32;
-				quantize = 0;
-		}
-		printf("\n  name: %s, quantize4:%d, new_type : %d\n", name.c_str(), quantize, new_type);
         if (!quantize) {
             new_type = tensor->type;
             new_data = tensor->data;

@@ -1593,60 +1593,7 @@ enum ggml_status ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, st
     ggml_backend_sched_synchronize(sched);
     return err;
 }
-int static g_index =0;
-void  ggml_print_compute_graph(struct ggml_cgraph * gf, bool show_details) {
-    //printf("\n=== GGML Compute Graph 22 ===\n");
-    //printf("Nodes: %d, Leafs: %d\n", gf->n_nodes, gf->n_leafs);
-    //printf("ggml_print_compute_graph\n");
-	if(g_index==4){
-	    FILE * f = fopen("model.prototxt", "w");
-	    static int flag = 0;
-	    for (int i = 0; i < gf->n_nodes; i++) {
-	        const struct ggml_tensor * t = gf->nodes[i];
-	        //printf("%s\n", t->name);
-	        if(strcmp(ggml_op_name(t->op), "VIEW")== 0){
-	            for (int j = 0; j < i; j++) {
-	                if (gf->nodes[j] == NULL) continue;
-	                if(strcmp(gf->nodes[i]->name, gf->nodes[j]->name)== 0){
-	                    flag = 1;
-	                    //printf("flag = 1\n");    
-	                }
-	            }	
-	        }
 
-	        if(flag==1){
-	            flag =0;
-	            continue;
-	        }
-
-
-	        if(strcmp(ggml_op_name(t->op), "CPY")== 0){
-	            fprintf(f, "layer {\n");
-	            fprintf(f, "  name: \"%s\"\n", t->name ? t->name : "?");
-	            fprintf(f, "  type: \"%s\"\n", ggml_op_name(t->op));
-	            fprintf(f, "  bottom: \"%s\"\n", t->src[0]->name ? t->src[0]->name : "?");
-	            fprintf(f, "  top: \"%s\"\n", gf->nodes[i-1]->name ? gf->nodes[i-1]->name : "?");
-	        }else{
-	            fprintf(f, "layer {\n");
-	            fprintf(f, "  name: \"%s\"\n", t->name ? t->name : "?");
-	            fprintf(f, "  type: \"%s\"\n", ggml_op_name(t->op));
-	            for (int j = 0; j < GGML_MAX_SRC; j++) {
-	                if (t->src[j]) {
-	                    fprintf(f, "  bottom: \"%s\"\n", t->src[j]->name ? t->src[j]->name : "?");
-	                }
-	            }
-	            fprintf(f, "  top: \"%s\"\n", t->name ? t->name : "?");
-	        }
-	        fprintf(f, "  output_param {\n");
-	        fprintf(f, "      shape: {%d,%d,%d,%d}\n", t->ne[0], t->ne[1], t->ne[2], t->ne[3]);
-	        fprintf(f, "      type: %s\n", ggml_op_name(t->op));
-	        fprintf(f, "  }\n");
-	        fprintf(f, "}\n");
-	    }
-	    fclose(f);
-    }
-g_index++;
-}
 enum ggml_status ggml_backend_sched_graph_compute_async(ggml_backend_sched_t sched, struct ggml_cgraph * graph) {
     if (!sched->is_reset && !sched->is_alloc) {
         ggml_backend_sched_reset(sched);
