@@ -1421,18 +1421,15 @@ UseGgmlGemm1:;
                     int64_t ne10_block_end   = ((ith + 1) * ne10/bs) / nth;
 					//printf("ne10_block_start: %d, ne10_block_end: %d\n", ne10_block_start, ne10_block_end);
 					
-					if(vec_dot_type == GGML_TYPE_Q16_SA){
+					if(vec_dot_type == GGML_TYPE_Q16_SA) {
 						ggml_quantize_chunk(GGML_TYPE_Q16_SA, 
-						(float *)((char *) src1->data + i13*nb13 + i12*nb12 + i11*nb11 + ne10_block_start*bs*nb10), 
-						(void *)               (wdata + i13*nbw3 + i12*nbw2 + i11*nbw1 + ne10_block_start*nbw0), 
-						0, 1, 
-						(ne10_block_end - ne10_block_start) * bs, 
-						NULL, custom_qinfo);
-					}else
-						{
-                    from_float((float *)((char *) src1->data + i13*nb13 + i12*nb12 + i11*nb11 + ne10_block_start*bs*nb10),
-                               (void *)               (wdata + i13*nbw3 + i12*nbw2 + i11*nbw1 + ne10_block_start*nbw0),
-                               (ne10_block_end - ne10_block_start) * bs);
+                            (float *)((char *) src1->data + i13*nb13 + i12*nb12 + i11*nb11 + ne10_block_start*bs*nb10), 
+                            (void *)               (wdata + i13*nbw3 + i12*nbw2 + i11*nbw1 + ne10_block_start*nbw0), 
+                            0, 1, (ne10_block_end - ne10_block_start) * bs, NULL, custom_qinfo);
+					} else {
+                        from_float((float *)((char *) src1->data + i13*nb13 + i12*nb12 + i11*nb11 + ne10_block_start*bs*nb10),
+                                (void *)               (wdata + i13*nbw3 + i12*nbw2 + i11*nbw1 + ne10_block_start*nbw0),
+                                (ne10_block_end - ne10_block_start) * bs);
 					}		   
                 }
             }
@@ -1507,14 +1504,6 @@ UseGgmlGemm2:;
     // The first chunk comes from our thread_id, the rest will get auto-assigned.
     int current_chunk = ith;
 
-
-
-	
-	  
-	
-
-	
-
     while (current_chunk < nchunk0 * nchunk1) {
         const int64_t ith0 = current_chunk % nchunk0;
         const int64_t ith1 = current_chunk / nchunk0;
@@ -1533,22 +1522,15 @@ UseGgmlGemm2:;
         if ((nr0 % 2 != 0) || (ne11 % 2 != 0) || ((ir0_end - ir0_start) % 2 != 0) || ((ir1_end - ir1_start) % 2 != 0)) {
             num_rows_per_vec_dot = 1;
         }
-		
-
-		
         ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, num_rows_per_vec_dot, ir0_start, ir0_end, ir1_start, ir1_end);
-
-
 
         if (nth >= nchunk0 * nchunk1) {
             break;
         }
 
-		//printf("current_chunk: %d\n", current_chunk);
         current_chunk = atomic_fetch_add_explicit(&params->threadpool->current_chunk, 1, memory_order_relaxed);
     }
 
-	//exit(0);
 }
 
 // ggml_compute_forward_mul_mat_id
@@ -2976,7 +2958,6 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
         struct ggml_tensor * node = cgraph->nodes[node_n];
         struct ggml_quant_info * qinfo = &cgraph->act_quant_info[node_n];
-	
         if (node->type == GGML_TYPE_Q16_SA && qinfo->name[0] != '\0') {
             GGML_ASSERT(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM);
             const int qk = QK16_SA;
@@ -2992,15 +2973,11 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
                 // GGML_LOG_INFO("%s: %s, scale: %f, zp: %d\n", __func__, node->name, qinfo->scale, qinfo->zero_point);
             }
             // set input quant info
-            if (node->op == GGML_OP_RMS_NORM) {
+            if (node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_MUL_MAT) {
                 // GGML_ASSERT(node->src0->op_params);
                 float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
                 ggml_set_op_params(node->src[0], input_qinfos, sizeof(input_qinfos));
             }
-            if (node->op == GGML_OP_MUL_MAT) {
-                float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
-                ggml_set_op_params(node->src[1], input_qinfos, sizeof(input_qinfos));
-            }			
         }
         ggml_compute_forward(&params, node);
 
