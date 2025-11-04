@@ -631,7 +631,8 @@ ggml_tensor * llm_graph_context::build_ffn(
          ggml_tensor * act_scales,
      llm_ffn_op_type   type_op,
    llm_ffn_gate_type   type_gate,
-                 int   il) const {
+                 int   il,
+             const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name) const {
     ggml_tensor * tmp = up ? build_lora_mm(up, cur) : cur;
     cb(tmp, "ffn_up", il);
 
@@ -676,8 +677,33 @@ ggml_tensor * llm_graph_context::build_ffn(
     switch (type_op) {
         case LLM_FFN_SILU:
             {
-                cur = ggml_silu(ctx0, cur);
-                cb(cur, "ffn_silu", il);
+                // 检查传入的 act_qinfos_by_name 字典里是否包含了 'act_fn' 的量化信息
+                bool has_act_fn_qinfo = false;
+                if (act_qinfos_by_name && !act_qinfos_by_name->empty()) {
+                    for (const auto& kv : *act_qinfos_by_name) {
+                        if (kv.first.find("act_fn") != std::string::npos) {
+                            has_act_fn_qinfo = true;
+                            break;
+                        }
+                    }
+                }
+                
+                // 如果包含 'act_fn' 的量化信息，使用 ggml_silu_q
+                if (has_act_fn_qinfo || cur->type == GGML_TYPE_Q4_SA || cur->type == GGML_TYPE_Q16_SA) {    
+                    cur = ggml_silu_q(ctx0, cur);
+                    cb(cur, "ffn_silu", il);
+
+                    if (cur->type == GGML_TYPE_Q16_SA) {
+                        struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
+                        cur = ggml_cpy(ctx0, cur, result_cpy);
+                    }
+                    
+                }
+                else{
+                     cur = ggml_silu(ctx0, cur);
+                    cb(cur, "ffn_silu", il);
+                }
+               
             } break;
         case LLM_FFN_GELU:
             {
