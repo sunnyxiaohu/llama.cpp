@@ -1270,11 +1270,7 @@ static void ggml_compute_forward_mul_mat_one_chunk(
 							num_rows_per_vec_dot);							// nrc		
 
 							//printf("nq: ir0: %d,  iir0 + blck_0: %d, tmp[%d]: %f\n", ir0,  iir0 + blck_0, ir0 - iir0, tmp[ir0 - iir0]);
-					}
-				
-					if (dst->type == GGML_TYPE_Q16_SA) {
-
-						GGML_ASSERT(dst->type == GGML_TYPE_Q16_SA);
+					} else {
 						block_q16_SA* dst_col1 = (block_q16_SA*)dst_col;
 						const int ib = ir0	/ ggml_blck_size(dst->type);  // 第几个block_q16_SA
 						const int jb = ir0	% ggml_blck_size(dst->type);; // block_q16_SA中的第几个qs
@@ -1284,14 +1280,14 @@ static void ggml_compute_forward_mul_mat_one_chunk(
 						//block_q16_SA out_data1;	
 						//memcpy(&out_data, &dst_col1[ib], sizeof(block_q16_SA));
 						vec_dot(ne00,										// n		长度
-										&dst_col1[ib],								// s		目标 float
-										jb,
-										//(num_rows_per_vec_dot > 1 ? 16 : 0),			// bs,0 
-										src0_row + ir0 * nb01,							// x		x
-										(num_rows_per_vec_dot > 1 ? nb01 : 0),			// bx,0
-										src1_col,										// y		y
-										(num_rows_per_vec_dot > 1 ? src1_col_stride : 0),  // by,0	
-										num_rows_per_vec_dot);							// nrc	
+                                &dst_col1[ib],								// s		目标 float
+                                jb,
+                                //(num_rows_per_vec_dot > 1 ? 16 : 0),			// bs,0 
+                                src0_row + ir0 * nb01,							// x		x
+                                (num_rows_per_vec_dot > 1 ? nb01 : 0),			// bx,0
+                                src1_col,										// y		y
+                                (num_rows_per_vec_dot > 1 ? src1_col_stride : 0),  // by,0	
+                                num_rows_per_vec_dot);							// nrc	
 										
 						//float out = (float)(dst_col1[ib].qs[jb] - dst_col1[ib].zero_point) * GGML_FP16_TO_FP32(dst_col1[ib].scale);
 
@@ -1388,11 +1384,11 @@ UseGgmlGemm1:;
         char * wdata = params->wdata;
 
 		GGML_ASSERT(src1->type == GGML_TYPE_F32);
-		float src0_scale;
-		float src0_zp;
-		memcpy(&src0_scale, (float *) src1->op_params + 0, sizeof(float));
-		memcpy(&src0_zp, (float *) src1->op_params + 1, sizeof(float));
-		float custom_qinfo[] = {src0_scale, src0_zp};
+		float src1_scale;
+		float src1_zp;
+		memcpy(&src1_scale, (float *) src1->op_params + 0, sizeof(float));
+		memcpy(&src1_zp, (float *) src1->op_params + 1, sizeof(float));
+		float custom_qinfo[] = {src1_scale, src1_zp};
 		//printf("src0_scale: %f, src0_zp: %f\n", src0_scale, src0_zp);
         const size_t nbw0 = ggml_type_size(vec_dot_type);
         const size_t nbw1 = ggml_row_size(vec_dot_type, ne10);
