@@ -1560,6 +1560,7 @@ static void ggml_gemv_q4_K_8x8_q8_K(int n, float * GGML_RESTRICT s, size_t bs, c
 #endif
 }
 
+
 static void ggml_gemv_iq4_nl_4x4_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, int nr, int nc) {
     const int qk = QK8_0;
     const int nb = n / qk;
@@ -3995,11 +3996,11 @@ static void ggml_gemm_q4_0_8x8_q8_0(int n, float * GGML_RESTRICT s, size_t bs, c
                 for (int j = 0; j < ncols_interleaved; j++) sumf[m][j] = 0.0;
             }
             for (int l = 0; l < nb; l++) {
-                for (int k = 0; k < (qk / (2 * blocklen)); k++) { // 循环处理快内的子块
-                    for (int m = 0; m < 4; m++) { // 循环处理4行
-                        for (int j = 0; j < ncols_interleaved; j++) { // 循环处理8列
+                for (int k = 0; k < (qk / (2 * blocklen)); k++) {
+                    for (int m = 0; m < 4; m++) {
+                        for (int j = 0; j < ncols_interleaved; j++) {
                             sumi = 0;
-                            for (int i = 0; i < blocklen; ++i) { // 处理子块内的元素
+                            for (int i = 0; i < blocklen; ++i) {
                                 const int v0 = (int8_t) (b_ptr[l].qs[k * ncols_interleaved * blocklen + j * blocklen + i] << 4);
                                 const int v1 = (int8_t) (b_ptr[l].qs[k * ncols_interleaved * blocklen + j * blocklen + i] & 0xF0);
                                 sumi += ((v0 * a_ptr[l].qs[k * 4 * blocklen + m * blocklen + i]) +
@@ -6083,7 +6084,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
         GGML_ASSERT(ne3 == ne13);
 
         // dst cannot be transposed or permuted
-        // GGML_ASSERT(nb0 == sizeof(float));
+        GGML_ASSERT(nb0 == sizeof(float));
         GGML_ASSERT(nb0 <= nb1);
         GGML_ASSERT(nb1 <= nb2);
         GGML_ASSERT(nb2 <= nb3);
@@ -6101,10 +6102,6 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
         const ggml_from_float_t from_float = ggml_get_type_traits_cpu(PARAM_TYPE)->from_float;
 
         int64_t i11_processed = 0;
-		float src1_scale;
-		float src1_zp;
-		memcpy(&src1_scale, (float *) src1->op_params + 0, sizeof(float));
-		memcpy(&src1_zp, (float *) src1->op_params + 1, sizeof(float));
         for (int64_t i11 = ith * 4; i11 < ne11 - ne11 % 4; i11 += nth * 4) {
             ggml_quantize_mat_t<INTER_SIZE, PARAM_TYPE>((float *) ((char *) src1->data + i11 * nb11), (void *) (wdata + i11 * nbw1), 4, ne10);
         }
