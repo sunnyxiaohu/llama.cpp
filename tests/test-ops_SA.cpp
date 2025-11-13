@@ -617,24 +617,8 @@ struct test_case {
             return false;
         }
 
-
         // allocate
-        auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-        // if (!cpu_dev) {
-        //     throw std::runtime_error(format("%s: no CPU backend found", __func__));
-        // }
-        auto * cpu_reg = ggml_backend_dev_backend_reg(cpu_dev);
-
-        auto ggml_backend_dev_get_extra_bufts_fn = (ggml_backend_dev_get_extra_bufts_t)
-            ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_dev_get_extra_bufts");
-
-        ggml_backend_buffer_t buf = NULL;
-        if (ggml_backend_dev_get_extra_bufts_fn && type_idx == TYPE_SA4_16) {
-            ggml_backend_buffer_type_t * extra_bufts = ggml_backend_dev_get_extra_bufts_fn(cpu_dev);
-            buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, *extra_bufts);
-        } else {
-            buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
-        }
+        ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
 
         if (buf == NULL) {
             printf("failed to allocate tensors [%s] ", ggml_backend_name(backend));
@@ -767,13 +751,13 @@ struct test_mul_mat : public test_case {
             std::vector<float> f1;
             std::vector<float> f2;
             double err;          
-            // if (t1->src[0] && t2->src[0]) {
-            //     init_tensor_reference(t2->src[0], t1->src[0]);
-            //     f1 = tensor_to_float(t1->src[0]);
-            //     f2 = tensor_to_float(t2->src[0]);
-            //     err = nmse(f1.data(), f2.data(), f1.size());
-            //     printf("ctx %d, init %s src0 from ctx %d %s, err: %9.6f; ", type2, t2->name, type1, t1->name, err);
-            // }
+            if (t1->src[0] && t2->src[0]) {
+                init_tensor_reference(t2->src[0], t1->src[0]);
+                f1 = tensor_to_float(t1->src[0]);
+                f2 = tensor_to_float(t2->src[0]);
+                err = nmse(f1.data(), f2.data(), f1.size());
+                printf("ctx %d, init %s src0 from ctx %d %s, err: %9.6f; ", type2, t2->name, type1, t1->name, err);
+            }
             if (t1->src[1] && t2->src[1]) {                       
                 init_tensor_reference(t2->src[1], t1->src[1]);
                 f1 = tensor_to_float(t1->src[1]);
