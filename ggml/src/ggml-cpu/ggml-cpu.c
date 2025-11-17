@@ -2986,6 +2986,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             if (node->op == GGML_OP_MUL_MAT) {
                 float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
                 ggml_set_op_params(node->src[1], input_qinfos, sizeof(input_qinfos));
+            }
             if (node->op == GGML_OP_UNARY) {
                 enum ggml_unary_op uop = ggml_get_unary_op(node);
                 if (uop == GGML_UNARY_OP_SILU) {
