@@ -1081,6 +1081,125 @@ struct test_rms_norm : public test_case {
 
 };
 
+struct test_silu_q : public test_case {
+    const enum test_type ttype;
+    const std::array<int64_t, 4> ne;
+    const float data_range;  // 新增：数据范围参数
+
+    std::string vars() override {
+        return VARS_TO_STR3(ttype, ne, data_range);
+    }
+
+    double max_nmse_err() override {
+        if (ttype == TYPE_SA16_16) {
+            return 1e-5;
+        } else {
+            return 1e-5;
+        }
+    }
+
+    test_silu_q(test_type ttype = TYPE_SA16_16,
+                std::array<int64_t, 4> ne = {64, 5, 1, 1},
+                float data_range = 8.0f)  // 新增：默认范围为 8.0f
+        : ttype(ttype), ne(ne), data_range(data_range) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx, test_type type_idx) override {
+        ggml_type type_a = type_traits[type_idx].type_a;
+        ggml_tensor * a = ggml_new_tensor(ctx, type_a, 4, ne.data());
+        ggml_set_name(a, "a");
+        ggml_tensor * out;
+        if (type_idx == TYPE_FP32) {
+            out = ggml_silu(ctx, a);
+        } else {
+            out = ggml_silu_q(ctx, a);
+        }
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    void initialize_tensors() override {
+        // 参考图 FP32，使用动态数据范围
+        ggml_context * ctx_ref = type_traits[TYPE_FP32].ctx;
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx_ref); t != nullptr; t = ggml_get_next_tensor(ctx_ref, t)) {
+            printf("ctx %d, init %s, range [%.1f, %.1f]; ", TYPE_FP32, t->name, -data_range, data_range);
+            init_tensor_uniform(t, -data_range, data_range);
+        }
+    }
+
+    virtual bool eval(ggml_backend_t backend, const char * op_name) override {
+        // 1. fp32 graph
+        if (!eval_build(backend, op_name, TYPE_FP32)) return false;
+        initialize_tensors();
+        // 2. q graph
+        if (!eval_build(backend, op_name, ttype)) return false;
+
+        struct callback_userdata {
+            bool   ok;
+            double max_err;
+            test_type ttype;
+            test_type ttype_ref;
+        };
+
+        auto init_callback = [](int index, ggml_tensor * t1, ggml_tensor * t2, void * user_data) -> bool {
+            callback_userdata * ud = (callback_userdata *) user_data;
+            const test_type type1 = ud->ttype_ref; // FP32 ctx
+            const test_type type2 = ud->ttype;     // Q ctx
+            if (t1->src[0] && t2->src[0]) {
+                init_tensor_reference(t2->src[0], t1->src[0]);
+                printf("ctx %d, init %s src0 from ctx %d; ", type2, t2->name, type1);
+            }
+            
+            if (t1 && t2) {
+                init_tensor_reference(t2, t1);
+                printf("ctx %d, init %s dst from ctx %d; ", type2, t2->name, type1);
+            }
+            return true;
+            GGML_UNUSED(index);
+        };
+
+        auto callback = [](int index, ggml_tensor * t1, ggml_tensor * t2, void * user_data) -> bool {
+            callback_userdata * ud = (callback_userdata *) user_data;
+            const test_type type1 = ud->ttype_ref;
+            const test_type type2 = ud->ttype;
+            std::vector<float> f1 = tensor_to_float(t1);
+            std::vector<float> f2 = tensor_to_float(t2);
+            for (size_t i = 0; i < f1.size(); i++) {
+                if (std::isnan(f1[i]) || std::isnan(f2[i])) {
+                    printf("[%s] NaN at %zu (%d=%f %d=%f) ", ggml_op_desc(t1), i, type1, f1[i], type2, f2[i]);
+                    ud->ok = false; return true;
+                }
+                if (isinf_or_max(f1[i]) || isinf_or_max(f2[i])) {
+                    if (!(isinf_or_max(f1[i]) && isinf_or_max(f2[i]) && std::signbit(f1[i]) == std::signbit(f2[i]))) {
+                        printf("[%s] inf mismatch: %d=%f %d=%f ", ggml_op_desc(t1), type1, f1[i], type2, f2[i]);
+                        ud->ok = false; return true;
+                    }
+                }
+            }
+            double err = nmse(f1.data(), f2.data(), f1.size());
+            if (err > ud->max_err) {
+                printf("[%s] NMSE = %.9f > %.9f \n", ggml_op_desc(t1), err, ud->max_err);
+                // for (int i = 0; i < (int) f1.size(); i++) {
+                //    printf("%5d %9.6f %9.6f, diff = %9.6f\n", i, f1[i], f2[i], f1[i] - f2[i]);
+                // }
+                // printf("\n");
+                ud->ok = false;
+            }
+            return true;
+            GGML_UNUSED(index);
+        };
+
+        ggml_cgraph * gf_ref = type_traits[TYPE_FP32].gf;
+        ggml_cgraph * gf = type_traits[ttype].gf;
+        callback_userdata ud { true, max_nmse_err(), ttype, TYPE_FP32 };
+        const bool cmp_ok = ggml_backend_compare_graph_dtype(backend, gf_ref, gf, init_callback, callback, &ud);
+        if (!cmp_ok || !ud.ok) {
+            printf("test type %d compare failed \n", ttype);
+        }
+        ggml_free(type_traits[TYPE_FP32].ctx);
+        ggml_free(type_traits[ttype].ctx);
+        return ud.ok;
+    }
+};
 
 // Test cases for evaluation: should try to cover edge cases while using small input sizes to keep the runtime low
 static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
@@ -1104,6 +1223,22 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             // test_cases.emplace_back(new test_rms_norm(TYPE_SA16_16, {64, 5, 2, 3}, v, eps));
         }
     }
+
+    // 新增：Q16_SA 的 SiLU 与 FP32 对比，测试不同数据范围
+    // 小范围测试 (标准范围)
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 5, 1, 1}, 8.0f));
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{96, 10, 1, 1}, 8.0f));
+    
+    // 中等范围测试
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 5, 1, 1}, 10.0f));
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 8, 1, 1}, 30.0f));
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 5, 1, 1}, 50.0f));
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 8, 1, 1}, 80.0f));
+    
+    // // 大范围测试 (挑战极限)
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{64, 4, 1, 1}, 150.0f));
+    test_cases.emplace_back(new test_silu_q(TYPE_SA16_16, std::array<int64_t,4>{32, 4, 1, 1}, 200.0f));
+
     // test_cases.emplace_back(new test_qwen3(2));
 
     return test_cases;
@@ -1135,6 +1270,7 @@ static bool test_backend(ggml_backend_t backend, test_mode mode, const char * op
             auto match = [&](test_case * t) {
                 if (strcmp(op_name, "MUL_MAT") == 0) return dynamic_cast<test_mul_mat*>(t) != nullptr;
                 if (strcmp(op_name, "RMS_NORM") == 0) return dynamic_cast<test_rms_norm*>(t) != nullptr;
+                if (strcmp(op_name, "SILU") == 0) return dynamic_cast<test_silu_q*>(t) != nullptr;
                 return true;
             };
             for (auto it = test_cases.begin(); it != test_cases.end(); ) {

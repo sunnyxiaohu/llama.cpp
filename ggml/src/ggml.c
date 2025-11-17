@@ -2592,6 +2592,21 @@ struct ggml_tensor * ggml_silu(
     return ggml_unary(ctx, a, GGML_UNARY_OP_SILU);
 }
 
+struct ggml_tensor * ggml_silu_q(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a) {
+    GGML_ASSERT(ggml_is_contiguous_1(a));
+    enum ggml_type tensor_type;
+    struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_Q16_SA, 4, a->ne);
+
+    ggml_set_op_params_i32(result, 0, (int32_t) GGML_UNARY_OP_SILU);
+
+    result->op     = GGML_OP_UNARY;
+    result->src[0] = a;
+
+    return result;
+}
+
 struct ggml_tensor * ggml_silu_inplace(
         struct ggml_context * ctx,
         struct ggml_tensor  * a) {
@@ -6265,73 +6280,61 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
         // 处理该节点激活的量化信息
         // TDL: 支持更多的op和类型
         if (node->type == GGML_TYPE_Q16_SA) {
-            if (!(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM)) {
+            if (!(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_UNARY )) {
                 continue;
             };
-            struct ggml_tensor * weight = NULL;
-            if (node->op == GGML_OP_MUL_MAT) {
-                weight = node->src[0];
-            } else {
-                weight = node->src[1];
+            char expected_name[256];
+            // 不含weight的node，通过特殊规则进行匹配
+            if (node->op == GGML_OP_UNARY) {
+                enum ggml_unary_op uop = ggml_get_unary_op(node);
+                // 特殊处理silu操作
+                if (!(uop == GGML_UNARY_OP_SILU && strncmp(node->name, "ffn_silu-", 9) == 0)) {
+                    continue;
+                }
+                const char* num = node->name + 9;
+                snprintf(expected_name, sizeof(expected_name), "blk.%s.ffn.act_fn", num);
+            } else { // 含weight的node，通过weight对应的node名前缀进行匹配
+                struct ggml_tensor * weight = NULL;
+                if (node->op == GGML_OP_MUL_MAT) {
+                    weight = node->src[0];
+                } else {
+                    weight = node->src[1];
+                }
+
+                if (!(weight->type == GGML_TYPE_Q4_SA || weight->type == GGML_TYPE_Q16_SA)){
+                    continue;
+                }
+                const size_t weight_prefix_len = strlen(weight->name) - strlen(".weight");
+                strncpy(expected_name, weight->name, weight_prefix_len);
+                expected_name[weight_prefix_len] = '\0';
             }
-
-            if (!(weight->type == GGML_TYPE_Q4_SA || weight->type == GGML_TYPE_Q16_SA)){
-                continue;
-            }
-
-            // 获取weight名称前缀
-            const char *weight_suffix = ".weight";
-            size_t name_len = strlen(weight->name);
-            size_t weight_suffix_len = strlen(weight_suffix);
-
-            if (name_len <= weight_suffix_len ||
-                strcmp(weight->name + name_len - weight_suffix_len, weight_suffix) != 0) {
-                continue;
-            }
-
-            const size_t weight_prefix_len = name_len - weight_suffix_len;
-            char weight_prefix[weight_prefix_len + 1];
-            strncpy(weight_prefix, weight->name, weight_prefix_len);
-            weight_prefix[weight_prefix_len] = '\0';
             for (int j = 0; j < n_qinfos; j++) {
-                // 将weight的name和(graph->act_quant_info).name匹配起来，如果他们前缀一样，则认为是匹配成功。weight->name的后缀为'.weight'， (graph->act_quant_info).name的后缀为'input_act_fake_quant'
                 const char* quant_name = names[j];
-                const size_t quant_name_len = strlen(quant_name);
+                if (strstr(quant_name, expected_name) == NULL) {
+                    continue;
+                }
+                strncpy(qinfo->name, quant_name, sizeof(qinfo->name) - 1);
+                qinfo->name[sizeof(qinfo->name) - 1] = '\0';
 
-                for (int k = 0; k < num_suffixes; k++) {
+                for (int k = 0; k < num_suffixes; k++) { // 后缀匹配
                     const char* suffix = suffix_config[k].suffix;
-                    const size_t suffix_len = strlen(suffix);
-
-                    // 检查后缀匹配
-                    if (quant_name_len <= suffix_len ||
-                        strcmp(quant_name + quant_name_len - suffix_len, suffix) != 0) {
+                    if (strstr(quant_name, suffix) == NULL) {
                         continue;
                     }
-
-                    // 比较前缀（避免创建临时quant_prefix）
-                    const size_t prefix_len = quant_name_len - suffix_len;
-                    if (prefix_len == weight_prefix_len &&
-                        strncmp(quant_name, weight_prefix, prefix_len) == 0) {
-
-                        // 设置量化信息
-                        strncpy(qinfo->name, quant_name, sizeof(qinfo->name) - 1);
-                        qinfo->name[sizeof(qinfo->name) - 1] = '\0';
-
-                        if (suffix_config[k].index == -1) { // output量化
-                            qinfo->scale = scales[j];
-                            qinfo->zero_point = zero_points[j];
-                        } else { // input量化
-                            int idx = suffix_config[k].index;
-                            qinfo->input_scales[idx] = scales[j];
-                            qinfo->input_zero_points[idx] = zero_points[j];
-                        }
-
-                        // 更新计数和日志
-                        cgraph->n_qinfos++;
-                        GGML_LOG_DEBUG("%s: find [%d] qinfo %s, by using %s, with scale: %.6f, zp: %d\n",
-                            __func__, cgraph->n_qinfos, node->name, quant_name, scales[j], zero_points[j]);
+                    if (suffix_config[k].index == -1) { // output量化
+                        qinfo->scale = scales[j];
+                        qinfo->zero_point = zero_points[j];
+                    } else { // input量化
+                        int idx = suffix_config[k].index;
+                        qinfo->input_scales[idx] = scales[j];
+                        qinfo->input_zero_points[idx] = zero_points[j];
                     }
                 }
+
+                // 更新计数和日志
+                cgraph->n_qinfos++;
+                GGML_LOG_DEBUG("%s: find [%d] qinfo %s, by using %s, with scale: %.6f, zp: %d\n",
+                    __func__, cgraph->n_qinfos, node->name, quant_name, scales[j], zero_points[j]);
             }
         }
     }
