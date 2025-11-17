@@ -1304,7 +1304,7 @@ static void ggml_compute_forward_mul_mat_one_chunk(
                     for (int cn = 0; cn < num_rows_per_vec_dot; ++cn) {
                         memcpy(&dst_col1[iir0 + cn * nb1 / nb0], tmp + (cn * 16), (MIN(iir0 + blck_0, ir0_end) - iir0) * sizeof(float));  // 拷贝16个1024的结果
                     }
-                } 
+                }
             }
         }
     }
