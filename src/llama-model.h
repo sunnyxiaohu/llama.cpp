@@ -352,6 +352,13 @@ struct llama_model {
 
     // lookup table
     struct ggml_tensor * lut_inv = nullptr;
+    
+    // 每个位置存储一个对角矩阵，用于快速构建旋转矩阵 [n_rot_half, n_rot_half, n_ctx_rope]
+    struct ggml_tensor * rope_cos_diag_matrices = nullptr;
+    struct ggml_tensor * rope_sin_diag_matrices = nullptr;
+
+    // 预计算的完整旋转矩阵，在构图前根据 n_tokens 计算好 : [n_rot, n_rot, 1, n_tokens]
+    struct ggml_tensor * rope_rot_matrix_4d_t_cont = nullptr;
 
     std::vector<llama_layer> layers;
 
@@ -382,6 +389,8 @@ struct llama_model {
 
     // lookup table
     void load_luts();
+    // rope matrix
+    void load_rope_matrices();
 
     std::string arch_name() const;
     std::string type_name() const;

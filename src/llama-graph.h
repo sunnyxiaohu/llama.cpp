@@ -451,6 +451,23 @@ struct llm_graph_context {
 
     void cb(ggml_tensor * cur, const char * name, int il) const;
 
+
+    // 预构建旋转矩阵：在构建图之前预先构建完整的旋转矩阵
+    // 返回形状为 [n_rot, n_rot, n_tokens] 的旋转矩阵张量
+    ggml_tensor * build_rope_matrices_precomputed(
+             ggml_tensor * rope_cos_diag_matrices,
+             ggml_tensor * rope_sin_diag_matrices,
+             int rope_type) const;
+
+    // 使用预构建的旋转矩阵进行旋转操作
+    ggml_tensor * build_rope_with_matrix(
+             ggml_cgraph * gf,
+             ggml_tensor * cur,
+             ggml_tensor * inp_pos,
+             ggml_tensor * rope_rot_matrices_precomputed,
+             int il,
+             const char * qk_type) const;
+
     //
     // common
     //

@@ -259,6 +259,14 @@ class TensorNameMap:
             "model.layers.layers.{bid}.self_attn.rotary_emb.inv_freq", # plamo
             "transformer.h.{bid}.attn.rotary_emb.inv_freq",            # codeshell
         ),
+        
+        MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL3: (
+            "model.layers.{bid}.self_attn.matmul3",            # qwen3
+        ),
+        
+        MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL4: (
+            "model.layers.{bid}.self_attn.matmul4",            # qwen3
+        ),
 
         # Feed-forward norm
         MODEL_TENSOR.FFN_NORM: (
