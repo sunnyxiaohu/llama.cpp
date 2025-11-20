@@ -13924,17 +13924,21 @@ void ggml_vec_dot_q4_SA_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const vo
     *s = sumf;
 }
 
-void ggml_vec_dot_q4_SA_q16_SA(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+// jb, block_q16_SA中的第几个qs, 暂时存在bs中 
+void ggml_vec_dot_q4_SA_q16_SA(int n, void * s2, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     const int qk = QK16_SA;
     const int nb = n / qk;
+	int jb = bs; 
 
     assert(n % qk == 0);
 
     const block_q4_SA * GGML_RESTRICT x = vx;
     const block_q16_SA * GGML_RESTRICT y = vy;
+	block_q16_SA *  s = s2; 
 
     int ib = 0;
-    float sumf = 0.0;
+    int64_t suma = 0;
+	int64_t out;
 
     for (; ib < nb; ++ib) {
         int sumi0 = 0;
@@ -13942,33 +13946,45 @@ void ggml_vec_dot_q4_SA_q16_SA(int n, float * GGML_RESTRICT s, size_t bs, const 
         int bsum = 0;
 
         for (int j = 0; j < qk/2; ++j) {
-            const int v0 = (x[ib].qs[j] & 0x0F) - 8;
-            const int v1 = (x[ib].qs[j] >>   4) - 8;
+            const int v0 = (x[ib].qs[j] & 0x0F) - 8;		// 低位
+            const int v1 = (x[ib].qs[j] >>   4) - 8;		// 高位
 
-            sumi0 += (v0 * y[ib].qs[j]);
-            sumi1 += (v1 * y[ib].qs[j + qk/2]);
+            sumi0 += (v0 * y[ib].qs[j]);					// 低16个数
+            sumi1 += (v1 * y[ib].qs[j + qk/2]);				// 高16个数
             bsum += (v0 + v1);
         }
 
         int sumi = sumi0 + sumi1 - (bsum * y[ib].zero_point);
-        sumf += sumi*GGML_FP16_TO_FP32(x[ib].scale)*GGML_FP16_TO_FP32(y[ib].scale);
-        // sumf += MIN(65535, (int16_t)(sumi*GGML_FP16_TO_FP32(x[ib].scale)*GGML_FP16_TO_FP32(y[ib].scale)/GGML_FP16_TO_FP32(s_s) + 0.5f) + s_z);
-    }
 
-    *s = sumf;
+		suma += sumi;
+    }
+    // 由于是权重是per-channel，激活是per-tensor，因此每行的量化参数一样，可以直接用第一个即可，这样也能避免整数溢出
+    const float scale_factor = GGML_FP16_TO_FP32(y[0].scale)*GGML_FP16_TO_FP32(x[0].scale)/GGML_FP16_TO_FP32(s->scale);
+    int exp_n;
+    const float norm_factor = frexp(scale_factor, &exp_n);
+    const int16_t fixed_factor_i16 = (int16_t)(norm_factor * (1LL << 15) + 0.5f);
+    out = (suma * fixed_factor_i16 + (1LL << (14 - exp_n))) >> (15 - exp_n);    
+	const int16_t out_zp = s->zero_point;
+
+	out += out_zp;
+    // 钳制到 int16 范围
+	s->qs[jb] = (int16_t)(MAX(MIN(out, INT16_MAX), INT16_MIN));
 }
 
-void ggml_vec_dot_q16_SA_q16_SA(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+void ggml_vec_dot_q16_SA_q16_SA(int n, void * s2, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     const int qk = QK16_SA;
     const int nb = n / qk;
+	int jb = bs;
 
     assert(n % qk == 0);
 
     const block_q16_SA * GGML_RESTRICT x = vx;
     const block_q16_SA * GGML_RESTRICT y = vy;
+	block_q16_SA *  s = s2;
 
     int ib = 0;
-    float sumf = 0.0;
+    int64_t suma = 0;
+	int64_t out;
 
     for (; ib < nb; ++ib) {
         int64_t sumi0 = 0;
@@ -13984,10 +14000,21 @@ void ggml_vec_dot_q16_SA_q16_SA(int n, float * GGML_RESTRICT s, size_t bs, const
         }
 
         int64_t sumi = sumi0 - (bsum * y[ib].zero_point) - (csum * x[ib].zero_point) + (qk * x[ib].zero_point * y[ib].zero_point);
-        sumf += sumi*GGML_FP16_TO_FP32(x[ib].scale)*GGML_FP16_TO_FP32(y[ib].scale);
+        suma += sumi;  // *GGML_FP16_TO_FP32(x[ib].scale)*GGML_FP16_TO_FP32(y[ib].scale);
     }
 
-    *s = sumf;
+    // *s = sumf;
+    // 由于是权重是per-tensor，激活是per-tensor，因此每行的量化参数一样，可以直接用第一个即可，这样也能避免整数溢出
+    const float scale_factor = GGML_FP16_TO_FP32(y[0].scale)*GGML_FP16_TO_FP32(x[0].scale)/GGML_FP16_TO_FP32(s->scale);
+    int exp_n;
+    const float norm_factor = frexp(scale_factor, &exp_n);
+    const int16_t fixed_factor_i16 = (int16_t)(norm_factor * (1LL << 15) + 0.5f);
+    out = (suma * fixed_factor_i16 + (1LL << (14 - exp_n))) >> (15 - exp_n);
+	const int16_t out_zp = s->zero_point;
+
+	out += out_zp;
+    // 钳制到 int16 范围
+	s->qs[jb] = (int16_t)(MAX(MIN(out, INT16_MAX), INT16_MIN));
 }
 
 // ============================ 4-bit non-linear quants

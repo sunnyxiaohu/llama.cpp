@@ -1204,8 +1204,6 @@ static void ggml_compute_forward_mul_mat_one_chunk(
     const int64_t r2 = ne12 / ne02;
     const int64_t r3 = ne13 / ne03;
 
-    //printf("ir0_start = %6lld, ir0_end = %6lld, ir1_start = %6lld, ir1_end = %6lld\n", ir0_start, ir0_end, ir1_start, ir1_end);
-
     // threads with no work simply yield (not sure if it helps)
     if (ir0_start >= ir0_end || ir1_start >= ir1_end) {
         return;
@@ -1257,34 +1255,61 @@ static void ggml_compute_forward_mul_mat_one_chunk(
                         : (i11 * nb11 + i12 * nb12 + i13 * nb13));
                 char* dst_col = (char*)dst->data + (i1 * nb1 + i2 * nb2 + i3 * nb3);
 
-                //for (int64_t ir0 = iir0; ir0 < iir0 + blck_0 && ir0 < ir0_end; ++ir0) {
-                //    vec_dot(ne00, &dst_col[ir0], src0_row + ir0*nb01, src1_col);
-                //}
+				block_q16_SA* dst_col2 = (block_q16_SA*)dst_col;
 
                 for (int64_t ir0 = iir0; ir0 < iir0 + blck_0 && ir0 < ir0_end; ir0 += num_rows_per_vec_dot) { // 计算输出块中的每一列上的值，通过 vec_dot 实际执行点积
-                    vec_dot(ne00, &tmp[ir0 - iir0], (num_rows_per_vec_dot > 1 ? 16 : 0), src0_row + ir0 * nb01, (num_rows_per_vec_dot > 1 ? nb01 : 0), src1_col, (num_rows_per_vec_dot > 1 ? src1_col_stride : 0), num_rows_per_vec_dot);
+
+					if (dst->type != GGML_TYPE_Q16_SA) {
+						vec_dot(ne00, 										// n 		长度
+							&tmp[ir0 - iir0], 								// s 		目标 float
+							(num_rows_per_vec_dot > 1 ? 16 : 0), 			// bs,0	
+							src0_row + ir0 * nb01, 							// x		x
+							(num_rows_per_vec_dot > 1 ? nb01 : 0), 			// bx,0
+							src1_col, 										// y		y
+							(num_rows_per_vec_dot > 1 ? src1_col_stride : 0),  // by,0	
+							num_rows_per_vec_dot);							// nrc		
+
+							//printf("nq: ir0: %d,  iir0 + blck_0: %d, tmp[%d]: %f\n", ir0,  iir0 + blck_0, ir0 - iir0, tmp[ir0 - iir0]);
+					} else {
+						block_q16_SA* dst_col1 = (block_q16_SA*)dst_col;
+						const int ib = ir0	/ ggml_blck_size(dst->type);  // 第几个block_q16_SA
+						const int jb = ir0	% ggml_blck_size(dst->type);; // block_q16_SA中的第几个qs
+						
+						//block_q16_SA out_data;	
+						
+						//block_q16_SA out_data1;	
+						//memcpy(&out_data, &dst_col1[ib], sizeof(block_q16_SA));
+						vec_dot(ne00,										// n		长度
+                                &dst_col1[ib],								// s		目标 float
+                                jb,
+                                //(num_rows_per_vec_dot > 1 ? 16 : 0),			// bs,0 
+                                src0_row + ir0 * nb01,							// x		x
+                                (num_rows_per_vec_dot > 1 ? nb01 : 0),			// bx,0
+                                src1_col,										// y		y
+                                (num_rows_per_vec_dot > 1 ? src1_col_stride : 0),  // by,0	
+                                num_rows_per_vec_dot);							// nrc	
+										
+						//float out = (float)(dst_col1[ib].qs[jb] - dst_col1[ib].zero_point) * GGML_FP16_TO_FP32(dst_col1[ib].scale);
+
+						//memcpy(&out_data, &dst_col1[ib],sizeof(block_q16_SA));
+						
+						//memcpy(&out_data, &dst_col1[ib],sizeof(block_q16_SA));
+						//memcpy(&out_data, &dst_col1[ib],sizeof(block_q16_SA));
+						//printf("q: ir0: %d,  iir0 + blck_0: %d, out[%d]: %f\n", ir0,  iir0 + blck_0, ir0 - iir0, out);										
+					}
                 }
 
                 if (dst->type == GGML_TYPE_F32) {
                     float* dst_col1 = (float*)dst_col;
                     for (int cn = 0; cn < num_rows_per_vec_dot; ++cn) {
-                        memcpy(&dst_col1[iir0 + cn * nb1 / nb0], tmp + (cn * 16), (MIN(iir0 + blck_0, ir0_end) - iir0) * sizeof(float));
-                    }
-                } else {
-                    GGML_ASSERT(dst->type == GGML_TYPE_Q16_SA);
-                    block_q16_SA* dst_col1 = (block_q16_SA*)dst_col;
-                    for (int64_t ir0 = iir0; ir0 < iir0 + blck_0 && ir0 < ir0_end; ++ir0) {
-                        const int ib = ir0  / ggml_blck_size(dst->type);  // 第几个block_q16_SA
-                        const int jb = ir0  % ggml_blck_size(dst->type);; // block_q16_SA中的第几个qs
-                        const float scale = GGML_FP16_TO_FP32(dst_col1[ib].scale);
-                        const int16_t zero_point = dst_col1[ib].zero_point;
-                        const int v = roundf(tmp[ir0 - iir0] / scale) + zero_point;
-                        dst_col1[ib].qs[jb] = MAX(MIN(v, (1 << 15) - 1), - (1 << 15));
+                        memcpy(&dst_col1[iir0 + cn * nb1 / nb0], tmp + (cn * 16), (MIN(iir0 + blck_0, ir0_end) - iir0) * sizeof(float));  // 拷贝16个1024的结果
                     }
                 }
             }
         }
     }
+
+	//exit(0);
 }
 
 static void ggml_compute_forward_mul_mat(
@@ -1358,6 +1383,13 @@ UseGgmlGemm1:;
     if (src1->type != vec_dot_type) {
         char * wdata = params->wdata;
 
+		GGML_ASSERT(src1->type == GGML_TYPE_F32);
+		float src1_scale;
+		float src1_zp;
+		memcpy(&src1_scale, (float *) src1->op_params + 0, sizeof(float));
+		memcpy(&src1_zp, (float *) src1->op_params + 1, sizeof(float));
+		float custom_qinfo[] = {src1_scale, src1_zp};
+		//printf("src0_scale: %f, src0_zp: %f\n", src0_scale, src0_zp);
         const size_t nbw0 = ggml_type_size(vec_dot_type);
         const size_t nbw1 = ggml_row_size(vec_dot_type, ne10);
         const size_t nbw2 = nbw1*ne11;
@@ -1383,9 +1415,20 @@ UseGgmlGemm1:;
                     size_t bs = ggml_blck_size(vec_dot_type);
                     int64_t ne10_block_start = (ith * ne10/bs) / nth;
                     int64_t ne10_block_end   = ((ith + 1) * ne10/bs) / nth;
-                    from_float((float *)((char *) src1->data + i13*nb13 + i12*nb12 + i11*nb11 + ne10_block_start*bs*nb10),
-                               (void *)               (wdata + i13*nbw3 + i12*nbw2 + i11*nbw1 + ne10_block_start*nbw0),
-                               (ne10_block_end - ne10_block_start) * bs);
+					//printf("ne10_block_start: %d, ne10_block_end: %d\n", ne10_block_start, ne10_block_end);
+
+					if(vec_dot_type == GGML_TYPE_Q16_SA) {
+                        if (ne10_block_end == ne10_block_start)
+                            continue;
+						ggml_quantize_chunk(GGML_TYPE_Q16_SA, 
+                            (float *)((char *) src1->data + i13*nb13 + i12*nb12 + i11*nb11 + ne10_block_start*bs*nb10), 
+                            (void *)               (wdata + i13*nbw3 + i12*nbw2 + i11*nbw1 + ne10_block_start*nbw0), 
+                            0, 1, (ne10_block_end - ne10_block_start) * bs, NULL, custom_qinfo);
+					} else {
+                        from_float((float *)((char *) src1->data + i13*nb13 + i12*nb12 + i11*nb11 + ne10_block_start*bs*nb10),
+                                (void *)               (wdata + i13*nbw3 + i12*nbw2 + i11*nbw1 + ne10_block_start*nbw0),
+                                (ne10_block_end - ne10_block_start) * bs);
+					}		   
                 }
             }
         }
@@ -1485,6 +1528,7 @@ UseGgmlGemm2:;
 
         current_chunk = atomic_fetch_add_explicit(&params->threadpool->current_chunk, 1, memory_order_relaxed);
     }
+
 }
 
 // ggml_compute_forward_mul_mat_id
@@ -2925,7 +2969,8 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             const int64_t n = ggml_nelements(node);
             const int nb = n / qk;
             assert(n % qk == 0);
-            // set output quant info
+
+			// set output quant info
             block_q16_SA* dst_y = (block_q16_SA*)(node->data);
             for (int i = 0; i < nb; i++) {
                 dst_y[i].scale = GGML_FP32_TO_FP16(qinfo->scale);
@@ -2937,6 +2982,10 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
                 // GGML_ASSERT(node->src0->op_params);
                 float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
                 ggml_set_op_params(node->src[0], input_qinfos, sizeof(input_qinfos));
+            }
+            if (node->op == GGML_OP_MUL_MAT) {
+                float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
+                ggml_set_op_params(node->src[1], input_qinfos, sizeof(input_qinfos));
             }
             if (node->op == GGML_OP_UNARY) {
                 enum ggml_unary_op uop = ggml_get_unary_op(node);
