@@ -9,6 +9,9 @@
 #include <memory>
 #include <set>
 #include <functional>
+#include <unordered_map>
+#include <string>
+#include <array>
 
 struct ggml_cgraph;
 struct ggml_context;
@@ -392,6 +395,8 @@ struct llm_graph_params {
     int32_t n_outputs;
 
     const llm_graph_cb & cb;
+
+    const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name = nullptr;
 };
 
 struct llm_graph_context {
@@ -442,6 +447,8 @@ struct llm_graph_context {
     const llama_cross          * cross;
 
     const llm_graph_cb & cb_func;
+
+    const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name;
 
     std::unique_ptr<llm_graph_result> res;
 
@@ -548,7 +555,9 @@ struct llm_graph_context {
              ggml_tensor * kq_b,
              ggml_tensor * kq_mask,
              ggml_tensor * v_mla,   // [n_embd_head_v_mla, n_embd_head_v, n_head_v]
-                   float   kq_scale) const;
+                   float   kq_scale,
+                int il,
+             const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name = nullptr) const;
 
     llm_graph_input_attn_no_cache * build_attn_inp_no_cache() const;
 
@@ -578,7 +587,8 @@ struct llm_graph_context {
             ggml_tensor * kq_b,
             ggml_tensor * v_mla, // [n_embd_head_v_mla, n_embd_head_v, n_head_v]
                   float   kq_scale,
-                    int   il) const;
+                    int   il,
+             const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name = nullptr) const;
 
     llm_graph_input_attn_kv_unified_iswa * build_attn_inp_kv_unified_iswa() const;
 

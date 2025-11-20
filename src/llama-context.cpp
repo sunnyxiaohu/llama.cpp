@@ -1386,6 +1386,7 @@ llm_graph_result_ptr llama_context::graph_build(
                 /*.cross       =*/ &cross,
                 /*.n_outputs   =*/ n_outputs,
                 /*.cb          =*/ graph_get_cb(),
+                /*.act_qinfos_by_name =*/ &model.act_qinfos_by_name,
             }, gf, gtype);
 
     // 复制量化信息

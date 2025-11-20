@@ -454,6 +454,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     mstate           (params.mstate),
     cross            (params.cross),
     cb_func          (params.cb),
+    act_qinfos_by_name (params.act_qinfos_by_name),
     res              (std::make_unique<llm_graph_result>()) {
     }
 
@@ -1147,7 +1148,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
          ggml_tensor * kq_b,
          ggml_tensor * kq_mask,
          ggml_tensor * v_mla,
-             float     kq_scale) const {
+             float     kq_scale,
+             int       il,
+             const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name) const {
     const bool v_trans = v->nb[1] > v->nb[2];
 
     q = ggml_permute(ctx0, q, 0, 2, 1, 3);
@@ -1227,7 +1230,29 @@ ggml_tensor * llm_graph_context::build_attn_mha(
             kq = ggml_add(ctx0, kq, kq_b);
         }
 
-        kq = ggml_soft_max_ext(ctx0, kq, kq_mask, kq_scale, hparams.f_max_alibi_bias);
+        // 检查传入的 act_qinfos_by_name 字典里是否包含了 'softmax' 或 'attn' 的量化信息
+        bool has_softmax_qinfo = false;
+        if (act_qinfos_by_name && !act_qinfos_by_name->empty()) {
+            for (const auto& kv : *act_qinfos_by_name) {
+                if (kv.first.find("softmax") != std::string::npos || kv.first.find("attn") != std::string::npos) {
+                    has_softmax_qinfo = true;
+                    break;
+                }
+            }
+        }
+        
+        if (has_softmax_qinfo || kq->type == GGML_TYPE_Q4_SA || kq->type == GGML_TYPE_Q16_SA) {
+            kq = ggml_soft_max_ext_q(ctx0, kq, kq_mask, kq_scale, hparams.f_max_alibi_bias);
+            ggml_format_name(kq, "blk.%d.self_attn_softmax", il);
+            if (kq->type == GGML_TYPE_Q16_SA) {
+                struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, kq->ne);
+                kq = ggml_cpy(ctx0, kq, result_cpy);
+            }
+        } else {
+            kq = ggml_soft_max_ext(ctx0, kq, kq_mask, kq_scale, hparams.f_max_alibi_bias);
+            ggml_format_name(kq, "blk.%d.self_attn_softmax", il);
+        }
+
 
         if (!v_trans) {
             // note: avoid this branch
@@ -1295,7 +1320,7 @@ ggml_tensor * llm_graph_context::build_attn(
     ggml_tensor * k = k_cur;
     ggml_tensor * v = v_cur;
 
-    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale);
+    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale, il, act_qinfos_by_name);
     cb(cur, "kqv_out", il);
 
     if (wo) {
@@ -1344,7 +1369,8 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * kq_b,
         ggml_tensor * v_mla,
             float     kq_scale,
-            int       il) const {
+            int       il,
+            const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name) const {
     // these nodes are added to the graph together so that they are not reordered
     // by doing so, the number of splits in the graph is reduced
     ggml_build_forward_expand(gf, q_cur);
@@ -1365,7 +1391,7 @@ ggml_tensor * llm_graph_context::build_attn(
     ggml_tensor * k = kv_state->get_k(ctx0, il);
     ggml_tensor * v = kv_state->get_v(ctx0, il);
 
-    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale);
+    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale, il, act_qinfos_by_name);
     cb(cur, "kqv_out", il);
 
     if (wo) {
@@ -1449,7 +1475,7 @@ ggml_tensor * llm_graph_context::build_attn(
     ggml_tensor * k = kv_state->get_k(ctx0, il);
     ggml_tensor * v = kv_state->get_v(ctx0, il);
 
-    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale);
+    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale, il, act_qinfos_by_name);
     cb(cur, "kqv_out", il);
 
     if (wo) {
@@ -1504,7 +1530,7 @@ ggml_tensor * llm_graph_context::build_attn(
     ggml_tensor * k = k_cur;
     ggml_tensor * v = v_cur;
 
-    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale);
+    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale, il, act_qinfos_by_name);
     cb(cur, "kqv_out", il);
 
     if (wo) {
