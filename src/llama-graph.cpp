@@ -454,7 +454,6 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     mstate           (params.mstate),
     cross            (params.cross),
     cb_func          (params.cb),
-    act_qinfos_by_name (params.act_qinfos_by_name),
     res              (std::make_unique<llm_graph_result>()) {
     }
 
@@ -1305,7 +1304,8 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * kq_b,
         ggml_tensor * v_mla,
             float     kq_scale,
-            int       il) const {
+            int       il,
+            const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name) const {
     GGML_UNUSED(n_tokens);
 
     // these nodes are added to the graph together so that they are not reordered
@@ -1450,7 +1450,8 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * kq_b,
         ggml_tensor * v_mla,
             float     kq_scale,
-            int       il) const {
+            int       il,
+            const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name) const {
     // these nodes are added to the graph together so that they are not reordered
     // by doing so, the number of splits in the graph is reduced
     ggml_build_forward_expand(gf, q_cur);
@@ -1517,7 +1518,8 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * kq_b,
         ggml_tensor * v_mla,
             float     kq_scale,
-            int       il) const {
+            int       il,
+        const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name) const {
     // these nodes are added to the graph together so that they are not reordered
     // by doing so, the number of splits in the graph is reduced
     ggml_build_forward_expand(gf, q_cur);
