@@ -2834,6 +2834,15 @@ struct ggml_cplan ggml_graph_plan(
                         }
                     } break;
                 case GGML_OP_SOFT_MAX:
+                    {
+                        // 为在线量化分配足够内存
+                        const int64_t ne0 = node->ne[0];
+                        const int64_t ne_total = ggml_nelements(node);
+                        // FP32工作空间 + Q16量化空间 + 对齐缓冲
+                        cur = ggml_type_size(GGML_TYPE_F32) * ne_total * 2 +  // FP32工作数据（*2为安全余量）
+                            ggml_row_size(GGML_TYPE_Q16_SA, ne_total) +      // 量化数据空间
+                            CACHE_LINE_SIZE * n_tasks * 2;                   // 对齐和缓冲
+                    } break;
                 case GGML_OP_ROPE:
                 case GGML_OP_ROPE_BACK:
                     {
@@ -2964,7 +2973,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         struct ggml_tensor * node = cgraph->nodes[node_n];
         struct ggml_quant_info * qinfo = &cgraph->act_quant_info[node_n];
         if (node->type == GGML_TYPE_Q16_SA && qinfo->name[0] != '\0') {
-            GGML_ASSERT(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_UNARY);
+            GGML_ASSERT(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_UNARY|| node->op == GGML_OP_SOFT_MAX);
             const int qk = QK16_SA;
             const int64_t n = ggml_nelements(node);
             const int nb = n / qk;
@@ -2994,6 +3003,15 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
                     ggml_set_op_params(node->src[0], input_qinfos, sizeof(input_qinfos));
                 }
             }
+            if (node->op == GGML_OP_SOFT_MAX) {
+                float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
+                ggml_set_op_params(node->src[0], input_qinfos, sizeof(input_qinfos));
+                float output_scale = qinfo->scale;
+                int16_t output_zero_point = qinfo->zero_point;
+                memcpy((float *)node->op_params + 2, &output_scale, sizeof(float));
+                memcpy((int16_t *)node->op_params + 3, &output_zero_point, sizeof(int16_t));
+            }
+
         }
         ggml_compute_forward(&params, node);
 
