@@ -9,9 +9,6 @@
 #include <memory>
 #include <set>
 #include <functional>
-#include <unordered_map>
-#include <string>
-#include <array>
 
 struct ggml_cgraph;
 struct ggml_context;
