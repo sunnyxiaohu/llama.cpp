@@ -273,9 +273,6 @@ class ModelBase:
         
         # 用于跟踪已经写入的 MLP 激活函数量化信息，避免重复写入
         written_mlp_acts = set()
-        written_softmax_acts = set()
-        processed_softmax_keys = set()
-        softmax_qinfo_keys = [key for key in custom_qinfo.keys() if "softmax" in key.lower()]
 
         for name, data_torch in chain(self.generate_extra_tensors(), self.get_tensors()):
             if not name.endswith((".weight")):
@@ -357,57 +354,7 @@ class ModelBase:
                                 
                                 # 标记这个 MLP 激活函数量化信息已经写入
                                 written_mlp_acts.add(new_mlp_act_name)
-            if "self_attn" in mod_name.lower():
-                # model.layers.0.self_attn.scaled_masked_softmax.input_act_fake_quant -> model.layers.{bid}.self_attn.scaled_masked_softmax
-                attn_base_name = mod_name
-                if '.' in mod_name:
-                    parts = mod_name.split('.')
-                    # 找到 attention 或 attn 的位置
-                    attn_index = -1
-                    for i, part in enumerate(parts):
-                        if part in ('attn', 'self_attn'):
-                            attn_index = i
-                            break
-                    # 如果找到了 attention/attn，只保留到该位置为止的部分
-                    if attn_index != -1:
-                        attn_base_name = '.'.join(parts[:attn_index + 1])
-                
-                for qinfo_key in softmax_qinfo_keys:
-                    if qinfo_key in processed_softmax_keys:
-                        continue
-                    
-                    # 检查键名
-                    # qinfo_key = "model.layers.0.self_attn.scaled_masked_softmax.input_act_fake_quant"
-                    if attn_base_name in qinfo_key:
-                        qinfo_parts = qinfo_key.split('.')
-                        qinfo_bid = None
-                        for part in qinfo_parts:
-                            if part.isdecimal():
-                                qinfo_bid = int(part)
-                                break
-                        
-                        if qinfo_bid is None or qinfo_bid == bid:
-                            qinfo = custom_qinfo[qinfo_key]
-
-                            for new_name, data_torch in (self.modify_tensors(data_torch, attn_base_name +'.scaled_masked_softmax', bid)):
-                                if isinstance(qinfo['scale'], list):
-                                    logger.warning(f'Unsupported qinfo type: <{type(qinfo["scale"])}> for softmax {qinfo_key}')
-                                    continue
-                                else:
-                                    new_softmax_act_name = new_name + '.' + qinfo_key.split('.')[-1]
-                                    
-                                    if new_softmax_act_name in written_softmax_acts:
-                                        logger.info(f"gguf: Skipping already written softmax activation quantization for {new_softmax_act_name}")
-                                        continue
-                                    
-                                    self.gguf_writer.add_array(new_softmax_act_name, [qinfo['scale'], float(qinfo['zero_point'])])
-                                    logger.info(f"gguf: Added softmax activation quantization: {new_softmax_act_name} = [{qinfo['scale']}, {qinfo['zero_point']}]")
-                                    
-                                    written_softmax_acts.add(new_softmax_act_name)
-
-            else:
-                print(f"gguf: Not an attention layer: {mod_name}")
-
+            
             for act_name in act_names:
                 mod_act_name = mod_name + '.' + act_name
                 if mod_act_name not in custom_qinfo:
