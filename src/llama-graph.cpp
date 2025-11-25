@@ -1240,7 +1240,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
             }
         }
         
-        if (has_softmax_qinfo || kq->type == GGML_TYPE_Q4_SA || kq->type == GGML_TYPE_Q16_SA) {
+        if (has_softmax_qinfo) {
             kq = ggml_soft_max_ext_q(ctx0, kq, kq_mask, kq_scale, hparams.f_max_alibi_bias);
             ggml_format_name(kq, "blk.%d.self_attn_softmax", il);
             if (kq->type == GGML_TYPE_Q16_SA) {

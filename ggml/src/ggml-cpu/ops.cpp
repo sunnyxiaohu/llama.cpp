@@ -3401,7 +3401,8 @@ class IntExp {
             // x_int = max(x_int, n * x0_int)
             x_int = max(x_int, static_cast<int32_t>(n) * x0_int);
             
-            int32_t q = static_cast<int32_t>(floor_ste(static_cast<double>(x_int) / static_cast<double>(x0_int)));
+            // int32_t q = static_cast<int32_t>(floor_ste(static_cast<double>(x_int) / static_cast<double>(x0_int)));
+            int32_t q = (int32_t) floor_ste(x_int / x0_int); 
             int32_t r = x_int - x0_int * q;
             
            
@@ -3420,8 +3421,8 @@ class IntExp {
         }
 };
 static void ggml_compute_forward_soft_max_q(
-    const ggml_compute_params * params,
-          ggml_tensor * dst) {
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
 
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
@@ -3471,17 +3472,18 @@ static void ggml_compute_forward_soft_max_q(
     const size_t row_size_q = ggml_row_size(GGML_TYPE_Q16_SA, nc);
     // const size_t thread_offset_q = ne01*ne02*ne03*ne00*sizeof(float)* 2;
     const size_t total_q_size_per_thread = row_size_q * rows_to_process;
+    const size_t total_q_size = total_q_size_per_thread * nth;  // 所有线程的wp_q空间
 
     // 为每个线程分配独立的量化缓冲区空间，避免多线程竞态条件
     wp_q = (char *)params->wdata + total_wp_size + total_q_size_per_thread * ith;
 
+    // 为每个线程分配独立的dp_q缓冲区空间（用于存储exp计算结果）
+    const size_t dp_q_size_per_thread = nc * sizeof(int64_t);
+    const size_t total_dp_q_size = dp_q_size_per_thread * nth;  // 所有线程的dp_q空间
+    int64_t * dp_q = (int64_t *)((char *)params->wdata + total_wp_size + total_q_size + dp_q_size_per_thread * ith);
+
     const bool use_f16 = (src1 && src1->type == GGML_TYPE_F16);
 
-    float output_scale;
-    int16_t output_zero_point;
-    memcpy(&output_scale, (float *) dst->op_params + 2, sizeof(float));
-    memcpy(&output_zero_point, (int16_t *) dst->op_params + 3, sizeof(int16_t));
-    const float output_inv_scale = output_scale ? 1.0f/output_scale : 0.0f;
     if (src0->type != GGML_TYPE_Q16_SA) {
         for (int i1 = ir0; i1 < ir1; i1++) {
             float * sp = (float *)((char *) src0->data + i1*src0->nb[1]);
@@ -3513,9 +3515,12 @@ static void ggml_compute_forward_soft_max_q(
         const float slope = (max_bias > 0.0f) ? h < n_head_log2 ? powf(m0, h + 1) : powf(m1, 2*(h - n_head_log2) + 1) : 1.0f;
 
         block_q16_SA * dp = (block_q16_SA *)((char *) dst->data + i1*dst->nb[1]);
-        float dp_scale = GGML_FP16_TO_FP32(dp[0].scale);
-        int16_t dp_zp = dp[0].zero_point;
-        int64_t * dp_q = (int64_t *) calloc(nc, sizeof(int64_t));
+        float output_scale = GGML_FP16_TO_FP32(dp[0].scale);
+        int16_t output_zero_point = dp[0].zero_point;
+        // dp_q 使用 params->wdata 中预分配的内存，不需要 calloc
+        // 每次循环开始时清零，确保结果正确
+        memset(dp_q, 0, dp_q_size_per_thread);
+        const float output_inv_scale = output_scale ? 1.0f/output_scale : 0.0f;
 
         ggml_fp16_t * mp_f16 = src1 ? (ggml_fp16_t *)((char *) src1->data) + (i1%ne01)*ne00 : NULL;
         float       * mp_f32 = src1 ? (float       *)((char *) src1->data) + (i1%ne01)*ne00 : NULL;
@@ -3544,7 +3549,7 @@ static void ggml_compute_forward_soft_max_q(
             float block_scale = GGML_FP16_TO_FP32(x[0].scale);
             int32_t block_zp = x[0].zero_point;
             if (block > 0 && (block_scale != exp_scaling_factor || block_zp != zero_point_exp)) {
-                printf("WARNING: Block %d has different scale/zp than first block\n", block);
+                GGML_LOG_WARN("WARNING: Block %d has different scale/zp than first block\n", block);
             }
             #endif
             
@@ -3581,9 +3586,6 @@ static void ggml_compute_forward_soft_max_q(
                 if (mp_f32 && global_idx < nc) {
                     slope_term = slope * mp_f32[global_idx];
                 }
-                // 使用统一的exp_scaling_factor进行反量化（per-tensor量化）
-                float x_dequant = (exp_scaling_factor * quantized_int) + slope_term;
-                // printf("x_dequant[%d] = %f\n", global_idx, x_dequant);
                 
                 if(x->qs[j] == QUANTIZED_NEG_INF && mp_f32 && mp_f32[global_idx] != 0) {
                     // 对于-inf位置，exp(-inf) = 0
@@ -3594,7 +3596,7 @@ static void ggml_compute_forward_soft_max_q(
                     int_exp.int_exp((quantized_int - max_int), exp_scaling_factor, &exp_out_int, &exp_scaling_factor_out);
                     
                     if (exp_out_int < 0) {
-                        printf("WARNING: negative exp_out_int=%ld, quantized_int=%d, max_int=%d, exp_scaling_factor=%f\n", 
+                        GGML_LOG_WARN("WARNING: negative exp_out_int=%ld, quantized_int=%d, max_int=%d, exp_scaling_factor=%f\n", 
                             exp_out_int, quantized_int, max_int, exp_scaling_factor);
                         exp_out_int = 0; // 强制设为0避免负数
                     }
@@ -3604,14 +3606,14 @@ static void ggml_compute_forward_soft_max_q(
                     
                     // 检查sum_q是否溢出
                     if (sum_q < 0) {
-                        printf("WARNING: sum_q overflow! sum_q=%ld, adding exp_out_int=%ld\n", sum_q, exp_out_int);
+                        GGML_LOG_WARN("WARNING: sum_q overflow! sum_q=%ld, adding exp_out_int=%ld\n", sum_q, exp_out_int);
                     }
                 }
             }
         }
         
         if (sum_q <= 0) {
-            printf("WARNING: invalid sum_q=%ld, setting to 1\n", sum_q);
+            GGML_LOG_WARN("WARNING: invalid sum_q=%ld, setting to 1\n", sum_q);
             sum_q = 1; // 设为最小正值
         }
         
@@ -3619,6 +3621,9 @@ static void ggml_compute_forward_soft_max_q(
         const int64_t scale_factor_div = 1LL << 15; // 改为2^30，避免溢出
         // const int64_t inv_sum_q = scale_factor_div / sum_q;
         float inv_scale_factor_div = 1.0f / scale_factor_div;
+        int exp_n;
+        float norm_factor0 = frexp(inv_scale_factor_div * output_inv_scale, &exp_n);
+        int32_t fixed_factor_i32 = static_cast<int32_t>(norm_factor0 * (1LL << 31) + 0.5f);
         for (int ib = 0; ib < nb; ++ib) {
             for (int j = 0; j < qk && ib*qk + j < nc; ++j) {
                 // const double y_0 = (double) dp_q[ib*qk + j] / (double) sum_q * output_inv_scale; 
@@ -3629,9 +3634,6 @@ static void ggml_compute_forward_soft_max_q(
 
                 //整数除
                 const uint64_t y_0 = ggml_uint64_div(dp_q[ib*qk + j]*scale_factor_div, sum_q);
-                int exp_n;
-                float norm_factor0 = frexp(inv_scale_factor_div * output_inv_scale, &exp_n);
-                int32_t fixed_factor_i32 = static_cast<int32_t>(norm_factor0 * (1LL << 31) + 0.5f);
                 int64_t y_q_int = (fixed_factor_i32 * y_0 + (1LL << (30 - exp_n))) >> (31 - exp_n);
                 y_q_int += output_zero_point;
                 y_q_int = std::max<int64_t>(INT16_MIN, std::min<int64_t>(INT16_MAX, y_q_int));
@@ -3639,8 +3641,6 @@ static void ggml_compute_forward_soft_max_q(
             }
         }
         
-        // 释放临时分配的内存
-        free(dp_q);
     }
 }
 
