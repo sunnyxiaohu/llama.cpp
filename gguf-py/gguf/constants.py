@@ -368,7 +368,6 @@ class MODEL_TENSOR(IntEnum):
     ATTN_Q               = auto()
     ATTN_K               = auto()
     ATTN_V               = auto()
-    ATTN_SOFTMAX         = auto()
     ATTN_QKV             = auto()
     ATTN_OUT             = auto()
     ATTN_NORM            = auto()
@@ -652,7 +651,6 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
     MODEL_TENSOR.ATTN_Q:                    "blk.{bid}.attn_q",
     MODEL_TENSOR.ATTN_K:                    "blk.{bid}.attn_k",
     MODEL_TENSOR.ATTN_V:                    "blk.{bid}.attn_v",
-    MODEL_TENSOR.ATTN_SOFTMAX:              "blk.{bid}.attn_softmax",
     MODEL_TENSOR.ATTN_OUT:                  "blk.{bid}.attn_output",
     MODEL_TENSOR.ATTN_ROT_EMBD:             "blk.{bid}.attn_rot_embd",
     MODEL_TENSOR.ATTN_Q_NORM:               "blk.{bid}.attn_q_norm",
@@ -1246,7 +1244,6 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
         MODEL_TENSOR.FFN_DOWN,
         MODEL_TENSOR.FFN_UP,
         MODEL_TENSOR.FFN_ACT,
-        MODEL_TENSOR.ATTN_SOFTMAX,
     ],
     MODEL_ARCH.QWEN3MOE: [
         MODEL_TENSOR.TOKEN_EMBD,
