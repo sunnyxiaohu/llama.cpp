@@ -84,6 +84,132 @@ void llm_graph_input_pos_bucket::set_input(const llama_ubatch * ubatch) {
     }
 }
 
+void llm_graph_input_rope_matrices::set_input(const llama_ubatch * ubatch) {
+
+    const int64_t n_tokens = ubatch->n_tokens;
+    const int64_t n_rot_half = n_rot / 2;
+    const bool is_neox = (rope_type & GGML_ROPE_TYPE_NEOX) != 0;
+
+    if (!is_neox) {
+        return;
+    }
+
+    // 从 inp_pos 张量获取位置信息
+    std::vector<int32_t> pos_data(n_tokens);
+    if (inp_pos && inp_pos->buffer != nullptr) {
+        // 从 inp_pos 张量读取位置数据
+        // inp_pos 的形状是 [n_tokens * n_pos_per_embd]，对于标准 RoPE，n_pos_per_embd = 1
+        // 对于 M-RoPE，n_pos_per_embd = 4，但我们只需要第一个维度
+        const int64_t n_pos_per_embd = inp_pos->ne[0] / n_tokens;
+        const int32_t * pos_ptr = nullptr;
+        std::vector<int32_t> pos_buffer;
+        
+        if (ggml_backend_buffer_is_host(inp_pos->buffer)) {
+            pos_ptr = (const int32_t *)inp_pos->data;
+        } else {
+            // 如果缓冲区不在主机上，需要先读取
+            pos_buffer.resize(inp_pos->ne[0]);
+            ggml_backend_tensor_get(inp_pos, pos_buffer.data(), 0, inp_pos->ne[0] * sizeof(int32_t));
+            pos_ptr = pos_buffer.data();
+        }
+        
+        for (int64_t i = 0; i < n_tokens; i++) {
+            pos_data[i] = pos_ptr[i * n_pos_per_embd];
+        }
+    }
+
+    // 读取对角矩阵数据（列优先存储：[i, j, pos]）
+    const size_t diag_matrix_size = n_rot_half * n_rot_half;
+    const size_t diag_total_size = n_ctx * diag_matrix_size;
+    std::vector<float> cos_diag_all(diag_total_size);
+    std::vector<float> sin_diag_all(diag_total_size);
+
+    memcpy(cos_diag_all.data(), rope_cos_diag_matrices->data, diag_total_size * sizeof(float));
+    memcpy(sin_diag_all.data(), rope_sin_diag_matrices->data, diag_total_size * sizeof(float));
+
+    // 计算旋转矩阵并转置（列优先存储）
+    // 输出形状：[n_rot, n_rot, 1, n_tokens]，转置后的矩阵
+    // GGML 列优先：索引为 t*(n_rot*n_rot) + j*n_rot + i
+    const size_t output_size = n_rot * n_rot * n_tokens;
+    std::vector<float> rot_matrix_data(output_size);
+
+    for (int64_t t = 0; t < n_tokens; t++) {
+        const int32_t pos = pos_data[t];
+        if (pos < 0 || pos >= (int32_t)n_ctx) {
+            continue;
+        }
+
+        // 获取当前位置的对角矩阵数据
+        const float * cos_diag = cos_diag_all.data() + pos * diag_matrix_size;
+        const float * sin_diag = sin_diag_all.data() + pos * diag_matrix_size;
+
+        // 构建转置后的旋转矩阵（列优先存储）
+        // 原始矩阵：[cos_diag, -sin_diag; sin_diag, cos_diag]
+        // 转置后：[cos_diag, sin_diag; -sin_diag, cos_diag]
+        float * out_matrix = rot_matrix_data.data() + t * n_rot * n_rot;
+
+        // 填充转置后的矩阵（列优先：先 j 后 i）
+        for (int64_t j = 0; j < n_rot_half; j++) {
+            for (int64_t i = 0; i < n_rot_half; i++) {
+                // 左上角：cos_diag
+                out_matrix[j * n_rot + i] = (i == j) ? cos_diag[j * n_rot_half + i] : 0.0f;
+                // 左下角：-sin_diag
+                out_matrix[j * n_rot + i + n_rot_half] = (i == j) ? -sin_diag[j * n_rot_half + i] : 0.0f;
+            }
+        }
+        for (int64_t j = 0; j < n_rot_half; j++) {
+            for (int64_t i = 0; i < n_rot_half; i++) {
+                // 右上角：sin_diag
+                out_matrix[(j + n_rot_half) * n_rot + i] = (i == j) ? sin_diag[j * n_rot_half + i] : 0.0f;
+                // 右下角：cos_diag
+                out_matrix[(j + n_rot_half) * n_rot + i + n_rot_half] = (i == j) ? cos_diag[j * n_rot_half + i] : 0.0f;
+            }
+        }
+    }
+
+    
+    // 量化 F32 数据为 Q16_SA
+    // 计算统一的 scale 和 zero_point
+    float min_val = rot_matrix_data[0];
+    float max_val = rot_matrix_data[0];
+    for (size_t i = 1; i < output_size; i++) {
+        min_val = std::min(min_val, rot_matrix_data[i]);
+        max_val = std::max(max_val, rot_matrix_data[i]);
+    }
+    
+    // 计算 scale 和 zero_point (Q16_SA)
+    const int quant_min = -(1 << 15);
+    const int quant_max = (1 << 15) - 1;
+    const float scale = (max_val - min_val) / (quant_max - quant_min);
+    const float inv_scale = scale ? 1.0f / scale : 0.0f;
+    const int zero_point = std::max(std::min(quant_min - (int)roundf(min_val * inv_scale), quant_max), quant_min);
+    
+    float custom_qinfo[] = {scale, (float)zero_point};
+    
+    // 计算量化后的数据大小
+    const size_t quantized_size = ggml_row_size(GGML_TYPE_Q16_SA, output_size);
+    std::vector<uint8_t> quantized_data(quantized_size);
+    
+    size_t quantized_bytes = ggml_quantize_chunk(
+        GGML_TYPE_Q16_SA,
+        rot_matrix_data.data(),
+        quantized_data.data(),
+        0,                    // start
+        1,                    // nrows (整个tensor作为一行)
+        output_size,    // n_per_row
+        nullptr,
+        custom_qinfo          // custom_qinfo
+    );
+    
+    // 设置量化后的数据到张量
+    if (ggml_backend_buffer_is_host(rope_matrices->buffer)) {
+        memcpy(rope_matrices->data, quantized_data.data(), quantized_bytes);
+    } else {
+        // 使用 backend API 设置数据
+        ggml_backend_tensor_set(rope_matrices, quantized_data.data(), 0, quantized_bytes);
+    }
+}
+
 void llm_graph_input_pos_bucket_kv::set_input(const llama_ubatch * ubatch) {
     if (pos_bucket) {
         kv_state->set_input_pos_bucket(pos_bucket, ubatch);
@@ -664,7 +790,6 @@ ggml_tensor * llm_graph_context::build_rope_matrices_precomputed(
 ggml_tensor * llm_graph_context::build_rope_with_matrix(
          ggml_cgraph * gf,
          ggml_tensor * cur,
-         ggml_tensor * inp_pos,
          ggml_tensor * rope_rot_matrices_precomputed,
          int il,
          const char * qk_type) const {
@@ -697,19 +822,6 @@ ggml_tensor * llm_graph_context::build_rope_with_matrix(
     // 使用预构建的旋转矩阵进行矩阵乘法
     // 将 cur_rot reshape 为 4D: [n_rot, n_head, n_tokens] -> [n_rot, n_head, 1, n_tokens]
     ggml_tensor * cur_rot_4d = ggml_reshape_4d(ctx0, cur_rot, n_rot, n_head, 1, n_tokens);
-    // if (cur_rot_4d->type == GGML_TYPE_F32) {
-    //     struct ggml_tensor * cur_rot_4d_cpy = ggml_new_tensor(ctx0, GGML_TYPE_Q16_SA, 4, cur_rot_4d->ne);
-    //     cur_rot_4d = ggml_cpy(ctx0, cur_rot_4d, cur_rot_4d_cpy);
-    // }
-    // if (cur_rot_4d->type == GGML_TYPE_Q16_SA) {
-    //     struct ggml_tensor * cur_rot_4d_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur_rot_4d->ne);
-    //     cur_rot_4d = ggml_cpy(ctx0, cur_rot_4d, cur_rot_4d_cpy);
-    // }
-
-    // if (rope_rot_matrices_precomputed->type == GGML_TYPE_Q16_SA) {
-    //     struct ggml_tensor * rope_rot_matrices_precomputed_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, rope_rot_matrices_precomputed->ne);
-    //     rope_rot_matrices_precomputed = ggml_cpy(ctx0, rope_rot_matrices_precomputed, rope_rot_matrices_precomputed_cpy);
-    // }
     
     // 矩阵乘法
     ggml_tensor * res = ggml_mul_mat(ctx0, rope_rot_matrices_precomputed, cur_rot_4d);
@@ -1259,6 +1371,44 @@ ggml_tensor * llm_graph_context::build_inp_pos() const {
 
     return cur;
 }
+
+ggml_tensor * llm_graph_context::build_inp_rope_matrices(
+        ggml_tensor * rope_cos_diag_matrices,
+        ggml_tensor * rope_sin_diag_matrices,
+        ggml_tensor * inp_pos) const {
+    if (rope_cos_diag_matrices == nullptr || rope_sin_diag_matrices == nullptr) {
+        return nullptr;
+    }
+
+    const bool is_neox = (rope_type & GGML_ROPE_TYPE_NEOX) != 0;
+    if (!is_neox) {
+        return nullptr;
+    }
+
+    const int64_t n_rot_half = rope_cos_diag_matrices->ne[0];
+    const int64_t n_rot = n_rot_half * 2;
+    const int64_t n_ctx_rope = rope_cos_diag_matrices->ne[2];
+
+
+    auto inp = std::make_unique<llm_graph_input_rope_matrices>(
+        rope_cos_diag_matrices,
+        rope_sin_diag_matrices,
+        inp_pos,
+        n_rot,
+        rope_type,
+        n_ctx_rope);
+
+    auto & cur = inp->rope_matrices;
+
+    // 创建 Q16_SA 类型的张量 [n_rot, n_rot, 1, n_tokens]
+    cur = ggml_new_tensor_4d(ctx0, GGML_TYPE_Q16_SA, n_rot, n_rot, 1, n_tokens);
+    ggml_set_input(cur);
+
+    res->add_input(std::move(inp));
+
+    return cur;
+}
+
 
 ggml_tensor * llm_graph_context::build_inp_attn_scale() const {
     auto inp = std::make_unique<llm_graph_input_attn_temp>(hparams.n_attn_temp_floor_scale, hparams.f_attn_temp_scale);

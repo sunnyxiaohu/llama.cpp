@@ -163,6 +163,35 @@ public:
     const int32_t n_outputs;
 };
 
+class llm_graph_input_rope_matrices : public llm_graph_input_i {
+public:
+    llm_graph_input_rope_matrices(
+            ggml_tensor * rope_cos_diag_matrices,
+            ggml_tensor * rope_sin_diag_matrices,
+            ggml_tensor * inp_pos,
+            int64_t n_rot,
+            int rope_type,
+            int64_t n_ctx)
+        : rope_cos_diag_matrices(rope_cos_diag_matrices),
+          rope_sin_diag_matrices(rope_sin_diag_matrices),
+          inp_pos(inp_pos),
+          n_rot(n_rot),
+          rope_type(rope_type),
+          n_ctx(n_ctx) {}
+    virtual ~llm_graph_input_rope_matrices() = default;
+
+    void set_input(const llama_ubatch * ubatch) override;
+
+    ggml_tensor * rope_matrices = nullptr; // [n_rot, n_rot, 1, n_tokens]
+
+    ggml_tensor * rope_cos_diag_matrices;
+    ggml_tensor * rope_sin_diag_matrices;
+    ggml_tensor * inp_pos;
+    const int64_t n_rot;
+    const int rope_type;
+    const int64_t n_ctx;
+};
+
 class llm_graph_input_mean : public llm_graph_input_i {
 public:
     llm_graph_input_mean(const llama_cparams & cparams) : cparams(cparams) {}
@@ -463,7 +492,6 @@ struct llm_graph_context {
     ggml_tensor * build_rope_with_matrix(
              ggml_cgraph * gf,
              ggml_tensor * cur,
-             ggml_tensor * inp_pos,
              ggml_tensor * rope_rot_matrices_precomputed,
              int il,
              const char * qk_type) const;
@@ -547,6 +575,10 @@ struct llm_graph_context {
     ggml_tensor * build_inp_cls() const;
     ggml_tensor * build_inp_s_copy() const;
     ggml_tensor * build_inp_s_mask() const;
+    ggml_tensor * build_inp_rope_matrices(
+            ggml_tensor * rope_cos_diag_matrices,
+            ggml_tensor * rope_sin_diag_matrices,
+            ggml_tensor * inp_pos) const;
 
     ggml_tensor * build_inp_cross_embd() const;
     ggml_tensor * build_inp_pos_bucket_enc() const;

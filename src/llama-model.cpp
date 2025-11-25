@@ -4342,7 +4342,7 @@ void llama_model::load_luts() {
 
 }
 
-void llama_model::load_rope_matrices() {
+void llama_model::load_rope_matrices(uint32_t n_ctx) const {
     // 如果 vocab_only 模式，则跳过
     if (hparams.vocab_only) {
         return;
@@ -4356,9 +4356,10 @@ void llama_model::load_rope_matrices() {
     const float freq_base = hparams.rope_freq_base_train;
     const int rope_type = hparams.rope_type;
     
-    // 限制预计算的上下文长度
-    const uint32_t max_precompute_ctx = 8192;
-    const uint32_t n_ctx_rope = std::min(n_ctx_train, max_precompute_ctx);
+    // 使用传入的 n_ctx（用户设置的上下文长度）作为预计算的上下文长度
+    // 限制预计算的上下文长度，避免内存过大（设置一个合理的上限）
+    const uint32_t max_precompute_ctx_limit = 8192; // 设置一个合理的上限
+    const uint32_t n_ctx_rope = std::min(n_ctx, max_precompute_ctx_limit);
     const uint32_t n_rot_half = n_rot / 2;
 
     const bool is_neox = (rope_type & GGML_ROPE_TYPE_NEOX) != 0;
@@ -7152,13 +7153,15 @@ struct llm_build_qwen3 : public llm_graph_context {
         // inp_pos - contains the positions
         ggml_tensor * inp_pos = build_inp_pos();
 
-        // 预构建旋转矩阵：在构建图之前预先构建完整的旋转矩阵
+        ggml_build_forward_expand(gf, inp_pos);
+
+        // 使用输入张量方式构建旋转矩阵
         ggml_tensor * rope_rot_matrices_precomputed = nullptr;
         if (model.rope_cos_diag_matrices != nullptr && model.rope_sin_diag_matrices != nullptr) {
-            rope_rot_matrices_precomputed = build_rope_matrices_precomputed(
+            rope_rot_matrices_precomputed = build_inp_rope_matrices(
                 model.rope_cos_diag_matrices,
                 model.rope_sin_diag_matrices,
-                rope_type);
+                inp_pos);
         }
 
         auto * inp_attn = build_attn_inp_kv_unified();
@@ -7191,9 +7194,20 @@ struct llm_build_qwen3 : public llm_graph_context {
                 Qcur = build_norm_lut(Qcur, model.layers[il].attn_q_norm, NULL, model.lut_inv, LLM_NORM_RMS, il);
                 cb(Qcur, "Qcur_normed", il);
 
-                // 使用预构建的旋转矩阵
-                if (rope_rot_matrices_precomputed != nullptr) {
-                    ggml_tensor * Qcur_rotated = build_rope_with_matrix(gf, Qcur, inp_pos, rope_rot_matrices_precomputed, il, "q");
+                // 检查是否有 rope 的量化信息（只要判断是否包含 attn_rot_embd_q）
+                bool has_rope_qinfo = false;
+                if (!model.act_qinfos_by_name.empty()) {
+                    for (const auto& kv : model.act_qinfos_by_name) {
+                        if (kv.first.find("attn_rot_embd_q") != std::string::npos) {
+                            has_rope_qinfo = true;
+                            break;
+                        }
+                    }
+                }
+
+                // 只有当检测到有 rope 的量化信息时才使用旋转矩阵结合 matmul 的方式
+                if (has_rope_qinfo && rope_rot_matrices_precomputed != nullptr) {
+                    ggml_tensor * Qcur_rotated = build_rope_with_matrix(gf, Qcur, rope_rot_matrices_precomputed, il, "q");
                     if (Qcur_rotated != nullptr) {
                         Qcur = Qcur_rotated;
                     } else {
@@ -7216,9 +7230,9 @@ struct llm_build_qwen3 : public llm_graph_context {
                 Kcur = build_norm_lut(Kcur, model.layers[il].attn_k_norm, NULL, model.lut_inv, LLM_NORM_RMS, il);
                 cb(Kcur, "Kcur_normed", il);
 
-                // 使用预构建的旋转矩阵
-                if (rope_rot_matrices_precomputed != nullptr) {
-                    ggml_tensor * Kcur_rotated = build_rope_with_matrix(gf, Kcur, inp_pos, rope_rot_matrices_precomputed, il, "k");
+                // 只有当检测到有 rope 的量化信息时才使用旋转矩阵结合 matmul 的方式
+                if (has_rope_qinfo && rope_rot_matrices_precomputed != nullptr) {
+                    ggml_tensor * Kcur_rotated = build_rope_with_matrix(gf, Kcur, rope_rot_matrices_precomputed, il, "k");
                     if (Kcur_rotated != nullptr) {
                         Kcur = Kcur_rotated;
                     } else {
