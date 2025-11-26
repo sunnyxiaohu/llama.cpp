@@ -273,6 +273,7 @@ class ModelBase:
         
         # 用于跟踪已经写入的 MLP 激活函数量化信息，避免重复写入
         written_mlp_acts = set()
+        written_rope_acts = set()
 
         for name, data_torch in chain(self.generate_extra_tensors(), self.get_tensors()):
             if not name.endswith((".weight")):
