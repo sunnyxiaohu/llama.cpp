@@ -2834,17 +2834,19 @@ struct ggml_cplan ggml_graph_plan(
                         }
                     } break;
                 case GGML_OP_SOFT_MAX:
-                if(node->type == GGML_TYPE_Q16_SA) {
-                        const int64_t ne0 = node->ne[0];
-                        const int64_t ne_total = ggml_nelements(node);
-                        // FP32工作空间 + Q16量化空间 + dp_q空间（存储exp计算结果）+ 对齐缓冲
-                        cur = ggml_type_size(GGML_TYPE_F32) * ne_total * 2 +  // FP32工作数据（*2为安全余量）
-                            ggml_row_size(GGML_TYPE_Q16_SA, ne_total) +      // 量化数据空间
-                            sizeof(int64_t) * ne0 * n_tasks +                // dp_q空间（每线程nc个int64_t）
-                            CACHE_LINE_SIZE * n_tasks * 2;                   // 对齐和缓冲
-                    }else{
-                        cur = ggml_type_size(GGML_TYPE_F32) * node->ne[0] * n_tasks;
-                    } break;
+                    {
+                        if(node->type == GGML_TYPE_Q16_SA) {
+                            const int64_t ne0 = node->ne[0];
+                            const int64_t ne_total = ggml_nelements(node);
+                            // FP32工作空间 + Q16量化空间 + dp_q空间（存储exp计算结果）+ 对齐缓冲
+                            cur = ggml_type_size(GGML_TYPE_F32) * ne_total * 2 +  // FP32工作数据（*2为安全余量）
+                                ggml_row_size(GGML_TYPE_Q16_SA, ne_total) +      // 量化数据空间
+                                sizeof(int64_t) * ne0 * n_tasks +                // dp_q空间（每线程nc个int64_t）
+                                CACHE_LINE_SIZE * n_tasks * 2;                   // 对齐和缓冲
+                        }else{
+                            cur = ggml_type_size(GGML_TYPE_F32) * node->ne[0] * n_tasks;
+                        } break;
+                    }
                 case GGML_OP_ROPE:
                 case GGML_OP_ROPE_BACK:
                     {
