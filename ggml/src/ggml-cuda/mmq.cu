@@ -3,6 +3,52 @@
 
 #include <vector>
 
+
+__global__ void dequantize_and_quantize_f32_to_q16_sa_kernel(const float * f32_data, block_q16_SA * q16_data,
+                                                             int64_t n_elements) {
+    // 每个线程处理一个元素
+    int64_t i = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (i >= n_elements) {
+        return;
+    }
+
+    // 计算block索引和在block内的索引
+    int64_t block_index = i / QK16_SA;
+    int64_t in_block_index = i % QK16_SA;
+
+    // 获取浮点值
+    float f_val = f32_data[i];
+
+    // 使用目标数据中已有的量化参数
+    float scale = __float2half(q16_data[block_index].scale);
+    int16_t zero_point = q16_data[block_index].zero_point;
+
+    // 计算逆scale
+    float inv_scale = scale != 0.0f ? 1.0f / scale : 0.0f;
+
+    // 量化参数限制
+    const int16_t quant_min = -(1 << 15);
+    const int16_t quant_max = (1 << 15) - 1;
+
+    // 量化值
+    int16_t q_val = fmaxf(fminf(roundf(f_val * inv_scale) + zero_point, quant_max), quant_min);
+
+    // 写入量化值到全局内存
+    q16_data[block_index].qs[in_block_index] = q_val;
+}
+
+static void dequantize_and_quantize_f32_to_q16_sa_cuda(const float * f32_data, block_q16_SA * q16_data,
+                                                       int64_t n_elements, cudaStream_t stream) {
+    // 启动CUDA内核进行量化
+    const int num_blocks = (n_elements + CUDA_QUANTIZE_BLOCK_SIZE_MMQ - 1) / CUDA_QUANTIZE_BLOCK_SIZE_MMQ;
+    const int num_threads = CUDA_QUANTIZE_BLOCK_SIZE_MMQ;
+
+    dequantize_and_quantize_f32_to_q16_sa_kernel<<<num_blocks, num_threads, 0, stream>>>(
+        f32_data, q16_data, n_elements);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream) {
     switch (args.type_x) {
         case GGML_TYPE_Q4_0:
@@ -59,6 +105,9 @@ static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, con
         case GGML_TYPE_IQ4_NL:
             mul_mat_q_case<GGML_TYPE_IQ4_NL>(ctx, args, stream);
             break;
+        case GGML_TYPE_Q4_SA:
+            mul_mat_q_case<GGML_TYPE_Q4_SA>(ctx, args, stream);
+            break;
         default:
             GGML_ABORT("fatal error");
             break;
@@ -68,7 +117,7 @@ static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, con
 void ggml_cuda_mul_mat_q(
         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
     GGML_ASSERT(        src1->type == GGML_TYPE_F32);
-    GGML_ASSERT(        dst->type  == GGML_TYPE_F32);
+    // GGML_ASSERT(        dst->type  == GGML_TYPE_F32);
     GGML_ASSERT(!ids || ids->type  == GGML_TYPE_I32); // Optional, used for batched GGML_MUL_MAT_ID.
 
     GGML_TENSOR_BINARY_OP_LOCALS;
@@ -78,11 +127,11 @@ void ggml_cuda_mul_mat_q(
 
     const size_t ts_src0 = ggml_type_size(src0->type);
     const size_t ts_src1 = ggml_type_size(src1->type);
-    const size_t ts_dst  = ggml_type_size(dst->type);
+    const size_t ts_dst  = ggml_type_size(GGML_TYPE_F32);
 
     GGML_ASSERT(        nb00       == ts_src0);
     GGML_ASSERT(        nb10       == ts_src1);
-    GGML_ASSERT(        nb0        == ts_dst);
+    // GGML_ASSERT(        nb0        == ts_dst);
     GGML_ASSERT(!ids || ids->nb[0] == ggml_type_size(ids->type));
 
     const char  * src0_d = (const char  *) src0->data;
@@ -111,31 +160,80 @@ void ggml_cuda_mul_mat_q(
 
     const bool use_stream_k = GGML_CUDA_CC_IS_NVIDIA(cc) && ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_VOLTA;
 
+    if (dst->type == GGML_TYPE_Q16_SA) {
+        // 为Q16_SA输出额外申请浮点类型内存
+        ggml_cuda_pool_alloc<float> dst_q16_SA(ctx.pool(), ne0 * ne1 * ne2 * ne3);
+        dst_d = (float *) dst_q16_SA.get();
+    }
+
     if (!ids) {
-        const size_t nbytes_src1_q8_1 = ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1 +
-            get_mmq_x_max_host(cc)*sizeof(block_q8_1_mmq);
-        ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool(), nbytes_src1_q8_1);
+        if (dst->type == GGML_TYPE_Q16_SA) {
+            const size_t nbytes_src1_q16_SA = ne13*ne12 * ne11*ne10_padded * sizeof(block_q16_SA)/QK16_SA +
+                get_mmq_x_max_host(cc)*sizeof(block_q16_SA_mmq);
+            ggml_cuda_pool_alloc<char> src1_q16_SA(ctx.pool(), nbytes_src1_q16_SA);
+            if (src1->type == GGML_TYPE_Q16_SA) {
+                // If src1 is already Q16_SA, we can use it directly
+                // Just copy it to our format
+                // Implementation would depend on exact data layout requirements
+            } else {
+                const int64_t s11 = src1->nb[1] / ts_src1;
+                const int64_t s12 = src1->nb[2] / ts_src1;
+                const int64_t s13 = src1->nb[3] / ts_src1;
+                float src1_scale;
+                float src1_zp;
+                memcpy(&src1_scale, (float *) src1->op_params + 0, sizeof(float));
+                memcpy(&src1_zp, (float *) src1->op_params + 1, sizeof(float));
+                // float custom_qinfo[] = {src1_scale, src1_zp};
+                float custom_qinfo[] = {};
+                quantize_mmq_q16_SA_cuda(src1_d, nullptr, src1_q16_SA.get(), src0->type,
+                    ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, nullptr, stream);
+                CUDA_CHECK(cudaGetLastError());
+                // return;
+            }
 
-        {
-            const int64_t s11 = src1->nb[1] / ts_src1;
-            const int64_t s12 = src1->nb[2] / ts_src1;
-            const int64_t s13 = src1->nb[3] / ts_src1;
-            quantize_mmq_q8_1_cuda(src1_d, nullptr, src1_q8_1.get(), src0->type,
-                ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, stream);
-            CUDA_CHECK(cudaGetLastError());
+            const int64_t s12 = ne11*ne10_padded * sizeof(block_q16_SA)/(QK16_SA*sizeof(int));
+            const int64_t s13 = ne12*s12;
+
+            const mmq_args args = {
+                src0_d, src0->type, (const int *) src1_q16_SA.ptr, nullptr, nullptr, dst_d,
+                ne00, ne01, ne1, s01, ne11, s1,
+                ne02, ne12, s02, s12, s2,
+                ne03, ne13, s03, s13, s3,
+                use_stream_k};
+            ggml_cuda_mul_mat_q_switch_type(ctx, args, stream);
+
+            // 计算完成后，将浮点结果量化为Q16_SA格式
+            // 使用dst->data中已有的量化参数
+            // dequantize_and_quantize_f32_to_q16_sa_cuda(dst_d, (block_q16_SA *)dst->data,
+            //                                            ne0*ne1*ne2*ne3, stream);
+
+            return;
+        } else {
+            const size_t nbytes_src1_q8_1 = ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1 +
+                get_mmq_x_max_host(cc)*sizeof(block_q8_1_mmq);
+            ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool(), nbytes_src1_q8_1);
+
+            {
+                const int64_t s11 = src1->nb[1] / ts_src1;
+                const int64_t s12 = src1->nb[2] / ts_src1;
+                const int64_t s13 = src1->nb[3] / ts_src1;
+                quantize_mmq_q8_1_cuda(src1_d, nullptr, src1_q8_1.get(), src0->type,
+                    ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, stream);
+                CUDA_CHECK(cudaGetLastError());
+            }
+
+            const int64_t s12 = ne11*ne10_padded * sizeof(block_q8_1)/(QK8_1*sizeof(int));
+            const int64_t s13 = ne12*s12;
+
+            const mmq_args args = {
+                src0_d, src0->type, (const int *) src1_q8_1.ptr, nullptr, nullptr, dst_d,
+                ne00, ne01, ne1, s01, ne11, s1,
+                ne02, ne12, s02, s12, s2,
+                ne03, ne13, s03, s13, s3,
+                use_stream_k};
+            ggml_cuda_mul_mat_q_switch_type(ctx, args, stream);
+            return;
         }
-
-        const int64_t s12 = ne11*ne10_padded * sizeof(block_q8_1)/(QK8_1*sizeof(int));
-        const int64_t s13 = ne12*s12;
-
-        const mmq_args args = {
-            src0_d, src0->type, (const int *) src1_q8_1.ptr, nullptr, nullptr, dst_d,
-            ne00, ne01, ne1, s01, ne11, s1,
-            ne02, ne12, s02, s12, s2,
-            ne03, ne13, s03, s13, s3,
-            use_stream_k};
-        ggml_cuda_mul_mat_q_switch_type(ctx, args, stream);
-        return;
     }
 
     GGML_ASSERT(ne13 == 1);
@@ -293,6 +391,7 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11) {
         case GGML_TYPE_IQ1_S:
         case GGML_TYPE_IQ4_XS:
         case GGML_TYPE_IQ4_NL:
+        case GGML_TYPE_Q4_SA:
             mmq_supported = true;
             break;
         default:
@@ -322,3 +421,4 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11) {
 
     return (!GGML_CUDA_CC_IS_RDNA4(cc) && !GGML_CUDA_CC_IS_RDNA3(cc) && !GGML_CUDA_CC_IS_CDNA(cc)) || ne11 < MMQ_DP4A_MAX_BATCH_SIZE;
 }
+

@@ -43,6 +43,42 @@ template <int vdr> static __device__ __forceinline__ float vec_dot_q4_0_q8_1_imp
     return d4 * (sumi * ds8f.x - (8*vdr/QI4_0) * ds8f.y);
 }
 
+#define VDR_Q4_SA_Q16_SA_MMVQ 2
+#define VDR_Q4_SA_Q16_SA_MMQ  4
+
+// q4_SA 与 q16_SA 的向量点积实现
+template <int vdr> static __device__ __forceinline__ float vec_dot_q4_SA_q16_SA_impl(
+    const int * __restrict__ v, const int * __restrict__ u,
+    const ggml_half & d4, const ggml_half & d16, const int16_t & zp16) {
+
+    int sumi = 0;
+    int sumq4 = 0;
+
+#pragma unroll
+    for (int i = 0; i < vdr; ++i) {
+        const int vi0 = (v[i] >> 0) & 0x0F0F0F0F;
+        const int vi1 = (v[i] >> 4) & 0x0F0F0F0F;
+
+        // SIMD dot product of quantized values
+        sumi = ggml_cuda_dp4a(vi0, u[2*i+0], sumi);
+        sumi = ggml_cuda_dp4a(vi1, u[2*i+1], sumi);
+
+        // 累加 q4 值用于零点调整
+        // 每个int包含4个4-bit值，需要分别提取
+        sumq4 += (vi0 & 0xF) + ((vi0 >> 8) & 0xF) + ((vi0 >> 16) & 0xF) + ((vi0 >> 24) & 0xF);
+        sumq4 += (vi1 & 0xF) + ((vi1 >> 8) & 0xF) + ((vi1 >> 16) & 0xF) + ((vi1 >> 24) & 0xF);
+    }
+
+    const float d4_f = __half2float(d4);
+    const float d16_f = __half2float(d16);
+
+    // 应用缩放和零点
+    // Q4_SA公式: x = d4 * q4
+    // Q16_SA公式: x = d16 * q16 - zp16
+    // 点积结果 = d4 * d16 * sum(q4 * q16) - d4 * zp16 * sum(q4)
+    return d4_f * (d16_f * sumi - __int2float_rn(zp16) * sumq4);
+}
+
 #define VDR_Q4_1_Q8_1_MMVQ 2
 #define VDR_Q4_1_Q8_1_MMQ  4
 
@@ -544,6 +580,23 @@ static __device__ __forceinline__ float vec_dot_q4_0_q8_1(
     return vec_dot_q4_0_q8_1_impl<VDR_Q4_0_Q8_1_MMVQ>(v, u, bq4_0->d, bq8_1->ds);
 }
 
+static __device__ __forceinline__ float vec_dot_q4_SA_q16_SA(
+    const void * __restrict__ vbq, const block_q16_SA * __restrict__ bq16_SA, const int & kbx, const int & iqs) {
+
+    const block_q4_SA * bq4_SA = (const block_q4_SA *) vbq + kbx;
+
+    int v[VDR_Q4_SA_Q16_SA_MMVQ];
+    int u[2*VDR_Q4_SA_Q16_SA_MMVQ];
+
+#pragma unroll
+    for (int i = 0; i < VDR_Q4_SA_Q16_SA_MMVQ; ++i) {
+        v[i]     = get_int_b2(bq4_SA->qs, iqs + i);
+        u[2*i+0] = get_int_b4(bq16_SA->qs, iqs + i);
+        u[2*i+1] = get_int_b4(bq16_SA->qs, iqs + i + QI4_SA);
+    }
+
+    return vec_dot_q4_SA_q16_SA_impl<VDR_Q4_SA_Q16_SA_MMVQ>(v, u, bq4_SA->scale, bq16_SA->scale, bq16_SA->zero_point);
+}
 
 static __device__ __forceinline__ float vec_dot_q4_1_q8_1(
     const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {

@@ -1920,13 +1920,13 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         && ggml_nbytes(src0) != ggml_backend_buffer_get_alloc_size(src0->buffer, src0) && src0->view_src;
 
     bool use_mul_mat_vec   = (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16)
-        && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32
+        && src1->type == GGML_TYPE_F32
         && src0->ne[0] % 2 == 0 && src1->ne[1] == 1;
     bool use_mul_mat_vec_q = ggml_is_quantized(src0->type) && !bad_padding_clear
-        && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32
+        && src1->type == GGML_TYPE_F32
         && src1->ne[1] <= MMVQ_MAX_BATCH_SIZE;
     bool use_mul_mat_q     = ggml_is_quantized(src0->type) && !bad_padding_clear
-        && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32;
+        && src1->type == GGML_TYPE_F32;
 
     bool any_gpus_with_slow_fp16   = false;
     bool any_gpus_without_fp16_mma = false;
@@ -2669,6 +2669,34 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                     }
                 }
 #endif
+                struct ggml_quant_info * qinfo = &cgraph->act_quant_info[i];
+                if (node->type == GGML_TYPE_Q16_SA && qinfo->name[0] != '\0') {
+                    GGML_ASSERT(node->op == GGML_OP_MUL_MAT);
+                    const int qk = QK16_SA;
+                    const int64_t n = ggml_nelements(node);
+                    const int nb = n / qk;
+                    assert(n % qk == 0);
+
+                    // set output quant info
+                    block_q16_SA* dst_y = (block_q16_SA*)(node->data);
+                    for (int i = 0; i < nb; i++) {
+                        ggml_half scale = GGML_FP32_TO_FP16(qinfo->scale);
+                        cudaError_t err = cudaMemcpy(&dst_y[i].scale, &scale,
+                                        sizeof(ggml_half), cudaMemcpyHostToDevice);
+                        err = cudaMemcpy(&dst_y[i].zero_point, &qinfo->zero_point,
+                                        sizeof(int16_t), cudaMemcpyHostToDevice);
+                        // int16_t check_value;
+                        // err = cudaMemcpy(&check_value, &dst_y[i].zero_point, sizeof(int16_t), cudaMemcpyDeviceToHost);
+                        if (err != cudaSuccess) {
+                            GGML_LOG_ERROR("CUDA error writing to dst_y[%d].zero_point: %s\n", i, cudaGetErrorString(err));
+                        }
+                        // GGML_LOG_INFO("%s: %s, scale: %f, zp: %d\n", __func__, node->name, qinfo->scale, qinfo->zero_point);
+                    }
+                    if (node->op == GGML_OP_MUL_MAT) {
+                        float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
+                        ggml_set_op_params(node->src[1], input_qinfos, sizeof(input_qinfos));
+                    }
+                }
 
                 bool ok = ggml_cuda_compute_forward(*cuda_ctx, node);
                 if (!ok) {
@@ -3047,6 +3075,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     case GGML_TYPE_IQ4_NL:
                     case GGML_TYPE_IQ4_XS:
                     case GGML_TYPE_BF16:
+                    case GGML_TYPE_Q4_SA:
 #ifdef GGML_USE_MUSA
                         if (a->type == GGML_TYPE_Q3_K) {
                             return false;
