@@ -3402,7 +3402,7 @@ class IntExp {
             x_int = max(x_int, static_cast<int32_t>(n) * x0_int);
             
             // int32_t q = static_cast<int32_t>(floor_ste(static_cast<double>(x_int) / static_cast<double>(x0_int)));
-            int32_t q = (int32_t) floor_ste(x_int / x0_int); 
+            int32_t q = (int32_t)(x_int / x0_int); 
             int32_t r = x_int - x0_int * q;
             
            
