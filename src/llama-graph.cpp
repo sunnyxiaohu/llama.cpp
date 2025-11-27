@@ -170,21 +170,52 @@ void llm_graph_input_rope_matrices::set_input(const llama_ubatch * ubatch) {
     
     // 量化 F32 数据为 Q16_SA
     // 计算统一的 scale 和 zero_point
-    float min_val = rot_matrix_data[0];
-    float max_val = rot_matrix_data[0];
-    for (size_t i = 1; i < output_size; i++) {
-        min_val = std::min(min_val, rot_matrix_data[i]);
-        max_val = std::max(max_val, rot_matrix_data[i]);
+    // float min_val = rot_matrix_data[0];
+    // float max_val = rot_matrix_data[0];
+    // for (size_t i = 1; i < output_size; i++) {
+    //     min_val = std::min(min_val, rot_matrix_data[i]);
+    //     max_val = std::max(max_val, rot_matrix_data[i]);
+    // }
+    
+    // // 计算 scale 和 zero_point (Q16_SA)
+    // const int quant_min = -(1 << 15);
+    // const int quant_max = (1 << 15) - 1;
+    // const float scale = (max_val - min_val) / (quant_max - quant_min);
+    // const float inv_scale = scale ? 1.0f / scale : 0.0f;
+    // const int zero_point = std::max(std::min(quant_min - (int)roundf(min_val * inv_scale), quant_max), quant_min);
+
+    // 计算 scale 和 zero_point (Q4_SA)
+        // float amax = 0.0f;
+        // for (size_t i = 0; i < output_size; i++) {
+        //     const float abs_val = std::abs(rot_matrix_data[i]);
+        //     if (amax < abs_val) {
+        //         amax = abs_val;
+        //     }
+        // }
+        // zero_point = 0.0f;
+        // scale = amax / 7.5f;
+
+    // 尝试从 model.act_qinfos_by_name 获取量化信息
+    float scale = 0.0f;
+    float zero_point = 0.0f;
+    
+    if (act_qinfos_by_name && !act_qinfos_by_name->empty()) {
+        // 查找同时包含 "attn_rot_embd" 和以 "secondinput_act_fake_quant" 结尾的量化信息
+        const std::string prefix = "attn_rot_embd";
+        const std::string suffix = "secondinput_act_fake_quant";
+        for (const auto& kv : *act_qinfos_by_name) {
+            // 检查是否同时包含 attn_rot_embd 和以 secondinput_act_fake_quant 结尾
+            if (kv.first.find(prefix) != std::string::npos &&
+                kv.first.length() >= suffix.length() && 
+                kv.first.substr(kv.first.length() - suffix.length()) == suffix) {
+                scale = kv.second[0];
+                zero_point = kv.second[1];
+                break;
+            }
+        }
     }
     
-    // 计算 scale 和 zero_point (Q16_SA)
-    const int quant_min = -(1 << 15);
-    const int quant_max = (1 << 15) - 1;
-    const float scale = (max_val - min_val) / (quant_max - quant_min);
-    const float inv_scale = scale ? 1.0f / scale : 0.0f;
-    const int zero_point = std::max(std::min(quant_min - (int)roundf(min_val * inv_scale), quant_max), quant_min);
-    
-    float custom_qinfo[] = {scale, (float)zero_point};
+    float custom_qinfo[] = {scale, zero_point};
     
     // 计算量化后的数据大小
     const size_t quantized_size = ggml_row_size(GGML_TYPE_Q16_SA, output_size);
@@ -1375,7 +1406,8 @@ ggml_tensor * llm_graph_context::build_inp_pos() const {
 ggml_tensor * llm_graph_context::build_inp_rope_matrices(
         ggml_tensor * rope_cos_diag_matrices,
         ggml_tensor * rope_sin_diag_matrices,
-        ggml_tensor * inp_pos) const {
+        ggml_tensor * inp_pos,
+        const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name) const {
     if (rope_cos_diag_matrices == nullptr || rope_sin_diag_matrices == nullptr) {
         return nullptr;
     }
@@ -1390,13 +1422,17 @@ ggml_tensor * llm_graph_context::build_inp_rope_matrices(
     const int64_t n_ctx_rope = rope_cos_diag_matrices->ne[2];
 
 
+    // 从 model 获取量化信息（需要通过某种方式访问 model）
+    // 注意：这里需要访问 model，但 llm_graph_context 没有直接存储 model 引用
+    // 暂时传递 nullptr，后续可以通过其他方式传递
     auto inp = std::make_unique<llm_graph_input_rope_matrices>(
         rope_cos_diag_matrices,
         rope_sin_diag_matrices,
         inp_pos,
         n_rot,
         rope_type,
-        n_ctx_rope);
+        n_ctx_rope,
+        act_qinfos_by_name);
 
     auto & cur = inp->rope_matrices;
 

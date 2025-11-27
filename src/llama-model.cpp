@@ -7161,7 +7161,8 @@ struct llm_build_qwen3 : public llm_graph_context {
             rope_rot_matrices_precomputed = build_inp_rope_matrices(
                 model.rope_cos_diag_matrices,
                 model.rope_sin_diag_matrices,
-                inp_pos);
+                inp_pos,
+                &model.act_qinfos_by_name);
         }
 
         auto * inp_attn = build_attn_inp_kv_unified();

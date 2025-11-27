@@ -171,13 +171,15 @@ public:
             ggml_tensor * inp_pos,
             int64_t n_rot,
             int rope_type,
-            int64_t n_ctx)
+            int64_t n_ctx,
+            const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name = nullptr)
         : rope_cos_diag_matrices(rope_cos_diag_matrices),
           rope_sin_diag_matrices(rope_sin_diag_matrices),
           inp_pos(inp_pos),
           n_rot(n_rot),
           rope_type(rope_type),
-          n_ctx(n_ctx) {}
+          n_ctx(n_ctx),
+          act_qinfos_by_name(act_qinfos_by_name) {}
     virtual ~llm_graph_input_rope_matrices() = default;
 
     void set_input(const llama_ubatch * ubatch) override;
@@ -190,6 +192,7 @@ public:
     const int64_t n_rot;
     const int rope_type;
     const int64_t n_ctx;
+    const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name;
 };
 
 class llm_graph_input_mean : public llm_graph_input_i {
@@ -578,7 +581,8 @@ struct llm_graph_context {
     ggml_tensor * build_inp_rope_matrices(
             ggml_tensor * rope_cos_diag_matrices,
             ggml_tensor * rope_sin_diag_matrices,
-            ggml_tensor * inp_pos) const;
+            ggml_tensor * inp_pos,
+            const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name = nullptr) const;
 
     ggml_tensor * build_inp_cross_embd() const;
     ggml_tensor * build_inp_pos_bucket_enc() const;
