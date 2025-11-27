@@ -71,6 +71,9 @@ llama_context::llama_context(
 
     cparams.yarn_attn_factor *= hparams.rope_attn_factor;
 
+    // 延迟加载 rope matrices，此时可以获取用户设置的 n_ctx
+    model.load_rope_matrices(cparams.n_ctx);
+
     if (cparams.pooling_type == LLAMA_POOLING_TYPE_UNSPECIFIED) {
         if (hparams.pooling_type == LLAMA_POOLING_TYPE_UNSPECIFIED) {
             cparams.pooling_type = LLAMA_POOLING_TYPE_NONE;

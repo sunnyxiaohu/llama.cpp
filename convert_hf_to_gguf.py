@@ -273,6 +273,7 @@ class ModelBase:
         
         # 用于跟踪已经写入的 MLP 激活函数量化信息，避免重复写入
         written_mlp_acts = set()
+        written_rope_acts = set()
         written_softmax_acts = set()
         processed_softmax_keys = set()
         softmax_qinfo_keys = [key for key in custom_qinfo.keys() if "softmax" in key.lower()]
@@ -357,6 +358,46 @@ class ModelBase:
                                 
                                 # 标记这个 MLP 激活函数量化信息已经写入
                                 written_mlp_acts.add(new_mlp_act_name)
+            # 为rope添加量化信息
+            if 'self_attn' in mod_name:
+                self_attn_base_name = mod_name
+                if '.' in mod_name:
+                    parts = mod_name.split('.')
+                    # 找到 self_attn 的位置
+                    self_attn_index = -1
+                    for i, part in enumerate(parts):
+                        if part == 'self_attn':
+                            self_attn_index = i
+                            break
+                    # 如果找到了 self_attn，只保留到 self_attn 为止的部分
+                    if self_attn_index != -1:
+                        self_attn_base_name = '.'.join(parts[:self_attn_index + 1])
+                        
+                mod_names = [self_attn_base_name+'.matmul3',self_attn_base_name+'.matmul4']
+                for act_name in act_names:
+                    for mod_name in mod_names:
+                        mod_act_name = mod_name + '.' + act_name
+                        if mod_act_name in custom_qinfo:
+                            qinfo = custom_qinfo[mod_act_name]
+                            logger.info(f"gguf: Found rope activation quantization info for {mod_act_name}")
+                            # 将 rope 激活函数的量化信息添加到 GGUF 文件中
+                            for new_name, data_torch in (self.modify_tensors(data_torch, mod_name, bid)):
+                                if isinstance(qinfo['scale'], list):
+                                    logger.warning(f'Unsupported qinfo type: <{type(qinfo["scale"])}> for rope activation {mod_act_name}')
+                                    continue
+                                else:
+                                    new_rope_act_name = new_name + '.' + act_name
+                                    
+                                    # 检查是否已经写入过这个 rope 激活函数量化信息
+                                    if new_rope_act_name in written_rope_acts:
+                                        logger.info(f"gguf: Skipping already written rope activation quantization for {new_rope_act_name}")
+                                        continue
+                                    
+                                    self.gguf_writer.add_array(new_rope_act_name, [qinfo['scale'], float(qinfo['zero_point'])])
+                                    logger.info(f"gguf: Added rope activation quantization: {new_rope_act_name} = [{qinfo['scale']}, {qinfo['zero_point']}]")
+                                    
+                                    # 标记这个 rope 激活函数量化信息已经写入
+                                    written_rope_acts.add(new_rope_act_name)
             if "self_attn" in mod_name.lower():
                 # model.layers.0.self_attn.scaled_masked_softmax.input_act_fake_quant -> model.layers.{bid}.self_attn.scaled_masked_softmax
                 attn_base_name = mod_name

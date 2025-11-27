@@ -4342,6 +4342,90 @@ void llama_model::load_luts() {
 
 }
 
+void llama_model::load_rope_matrices(uint32_t n_ctx) const {
+    // 如果 vocab_only 模式，则跳过
+    if (hparams.vocab_only) {
+        return;
+    }
+
+    ggml_backend_dev_t cur_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    ggml_backend_buffer_type_t cur_buft = ggml_backend_dev_buffer_type(cur_dev);
+
+    const uint32_t n_ctx_train = hparams.n_ctx_train;
+    const uint32_t n_rot = hparams.n_rot;
+    const float freq_base = hparams.rope_freq_base_train;
+    const int rope_type = hparams.rope_type;
+    
+    // 使用传入的 n_ctx（用户设置的上下文长度）作为预计算的上下文长度
+    // 限制预计算的上下文长度，避免内存过大（设置一个合理的上限）
+    const uint32_t max_precompute_ctx_limit = 8192; // 设置一个合理的上限
+    const uint32_t n_ctx_rope = std::min(n_ctx, max_precompute_ctx_limit);
+    const uint32_t n_rot_half = n_rot / 2;
+
+    const bool is_neox = (rope_type & GGML_ROPE_TYPE_NEOX) != 0;
+    LLAMA_LOG_INFO("%s: building %s rope diagonal matrices (n_ctx=%u, n_rot=%u, freq_base=%.1f)\n",
+                   __func__, is_neox ? "neox-style" : "original", n_ctx_rope, n_rot, freq_base);
+
+    // 需要2个tensor: cos/sin对角矩阵
+    const size_t ctx_size = 2 * ggml_tensor_overhead();
+    ggml_init_params cparams = {
+        /*.mem_size   =*/ ctx_size,
+        /*.mem_buffer =*/ NULL,
+        /*.no_alloc   =*/ true,
+    };
+
+    ggml_context * ctx = ggml_init(cparams);
+    if (!ctx) {
+        throw std::runtime_error(format("failed to create ggml context for rope diagonal matrices"));
+    }
+    pimpl->ctxs.emplace_back(ctx);
+
+    // 创建预计算的对角矩阵张量 [n_rot_half, n_rot_half, n_ctx_rope]
+    // 每个位置存储一个对角矩阵，第三维是位置索引
+    rope_cos_diag_matrices = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_rot_half, n_rot_half, n_ctx_rope);
+    rope_sin_diag_matrices = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_rot_half, n_rot_half, n_ctx_rope);
+
+    // 分配内存
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, cur_buft);
+    if (buf == nullptr) {
+        throw std::runtime_error(format("unable to allocate %s buffer for rope diagonal matrices", 
+                                        ggml_backend_buft_name(cur_buft)));
+    }
+    pimpl->bufs.emplace_back(buf);
+
+    // 预计算对角矩阵数据 [n_rot_half, n_rot_half, n_ctx_rope]
+    // GGML列优先存储: [i, j, pos] 的索引是 pos * (n_rot_half * n_rot_half) + j * n_rot_half + i
+    std::vector<float> cos_diag_data(n_ctx_rope * n_rot_half * n_rot_half);
+    std::vector<float> sin_diag_data(n_ctx_rope * n_rot_half * n_rot_half);
+    
+    for (uint32_t pos = 0; pos < n_ctx_rope; pos++) {
+        // 为当前位置创建对角矩阵
+        // 对角矩阵: 只有对角线元素非零，其余为0
+        const size_t matrix_offset = pos * n_rot_half * n_rot_half;
+        for (uint32_t j = 0; j < n_rot_half; j++) {
+            for (uint32_t i = 0; i < n_rot_half; i++) {
+                const size_t idx = matrix_offset + j * n_rot_half + i;
+                if (i == j) {
+                    // 对角线元素: 计算对应位置的cos/sin值
+                    const float theta = (float)pos / powf(freq_base, (float)(2 * i) / n_rot);
+                    cos_diag_data[idx] = cosf(theta);
+                    sin_diag_data[idx] = sinf(theta);
+                } else {
+                    // 非对角线元素: 0
+                    cos_diag_data[idx] = 0.0f;
+                    sin_diag_data[idx] = 0.0f;
+                }
+            }
+        }
+    }
+
+    // 将数据写入张量
+    ggml_backend_tensor_set(rope_cos_diag_matrices, cos_diag_data.data(), 0, cos_diag_data.size() * sizeof(float));
+    ggml_backend_tensor_set(rope_sin_diag_matrices, sin_diag_data.data(), 0, sin_diag_data.size() * sizeof(float));
+
+    LLAMA_LOG_INFO("%s: rope diagonal matrices built successfully (neox_style=%d)\n", __func__, is_neox);
+}
+
 std::string llama_model::arch_name() const {
     return llm_arch_name(arch);
 }
@@ -7069,6 +7153,18 @@ struct llm_build_qwen3 : public llm_graph_context {
         // inp_pos - contains the positions
         ggml_tensor * inp_pos = build_inp_pos();
 
+        ggml_build_forward_expand(gf, inp_pos);
+
+        // 使用输入张量方式构建旋转矩阵
+        ggml_tensor * rope_rot_matrices_precomputed = nullptr;
+        if (model.rope_cos_diag_matrices != nullptr && model.rope_sin_diag_matrices != nullptr) {
+            rope_rot_matrices_precomputed = build_inp_rope_matrices(
+                model.rope_cos_diag_matrices,
+                model.rope_sin_diag_matrices,
+                inp_pos,
+                &model.act_qinfos_by_name);
+        }
+
         auto * inp_attn = build_attn_inp_kv_unified();
 
         for (int il = 0; il < n_layer; ++il) {
@@ -7099,20 +7195,63 @@ struct llm_build_qwen3 : public llm_graph_context {
                 Qcur = build_norm_lut(Qcur, model.layers[il].attn_q_norm, NULL, model.lut_inv, LLM_NORM_RMS, il);
                 cb(Qcur, "Qcur_normed", il);
 
-                Qcur = ggml_rope_ext(
-                        ctx0, Qcur, inp_pos, nullptr,
-                        n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                        ext_factor, attn_factor, beta_fast, beta_slow
-                        );
+                // 检查是否有 rope 的量化信息（只要判断是否包含 attn_rot_embd_q）
+                bool has_rope_qinfo = false;
+                if (!model.act_qinfos_by_name.empty()) {
+                    for (const auto& kv : model.act_qinfos_by_name) {
+                        if (kv.first.find("attn_rot_embd_q") != std::string::npos) {
+                            has_rope_qinfo = true;
+                            break;
+                        }
+                    }
+                }
+
+                // 只有当检测到有 rope 的量化信息时才使用旋转矩阵结合 matmul 的方式
+                if (has_rope_qinfo && rope_rot_matrices_precomputed != nullptr) {
+                    ggml_tensor * Qcur_rotated = build_rope_with_matrix(gf, Qcur, rope_rot_matrices_precomputed, il, "q");
+                    if (Qcur_rotated != nullptr) {
+                        Qcur = Qcur_rotated;
+                    } else {
+                        // 回退到原始 rope 实现
+                        Qcur = ggml_rope_ext(
+                                ctx0, Qcur, inp_pos, nullptr,
+                                n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
+                                ext_factor, attn_factor, beta_fast, beta_slow
+                                );
+                    }
+                } else {
+                    // 回退到原始 rope 实现
+                    Qcur = ggml_rope_ext(
+                            ctx0, Qcur, inp_pos, nullptr,
+                            n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
+                            ext_factor, attn_factor, beta_fast, beta_slow
+                            );
+                }
 
                 Kcur = build_norm_lut(Kcur, model.layers[il].attn_k_norm, NULL, model.lut_inv, LLM_NORM_RMS, il);
                 cb(Kcur, "Kcur_normed", il);
 
-                Kcur = ggml_rope_ext(
-                        ctx0, Kcur, inp_pos, nullptr,
-                        n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-                        ext_factor, attn_factor, beta_fast, beta_slow
-                        );
+                // 只有当检测到有 rope 的量化信息时才使用旋转矩阵结合 matmul 的方式
+                if (has_rope_qinfo && rope_rot_matrices_precomputed != nullptr) {
+                    ggml_tensor * Kcur_rotated = build_rope_with_matrix(gf, Kcur, rope_rot_matrices_precomputed, il, "k");
+                    if (Kcur_rotated != nullptr) {
+                        Kcur = Kcur_rotated;
+                    } else {
+                        // 回退到原始 rope 实现
+                        Kcur = ggml_rope_ext(
+                                ctx0, Kcur, inp_pos, nullptr,
+                                n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
+                                ext_factor, attn_factor, beta_fast, beta_slow
+                                );
+                    }
+                } else {
+                    // 回退到原始 rope 实现
+                    Kcur = ggml_rope_ext(
+                            ctx0, Kcur, inp_pos, nullptr,
+                            n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
+                            ext_factor, attn_factor, beta_fast, beta_slow
+                            );
+                }
 
                 cb(Qcur, "Qcur", il);
                 cb(Kcur, "Kcur", il);
