@@ -178,6 +178,12 @@ class TensorNameMap:
             "model.layers.{bid}.self_attn.q_proj",                       # llama4
         ),
 
+        # Attention softmax
+        MODEL_TENSOR.ATTN_SOFTMAX: (
+            "model.layers.{bid}.self_attn.scaled_masked_softmax", # qwen3
+        ),
+
+
         # Attention key
         MODEL_TENSOR.ATTN_K: (
             "model.layers.{bid}.self_attn.k_proj",                     # llama-hf nemotron olmoe olmo2 phimoe
