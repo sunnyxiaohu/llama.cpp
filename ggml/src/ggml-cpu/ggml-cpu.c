@@ -2843,7 +2843,7 @@ struct ggml_cplan ggml_graph_plan(
                                 ggml_row_size(GGML_TYPE_Q16_SA, ne_total) +      // 量化数据空间
                                 sizeof(int64_t) * ne0 * n_tasks +                // dp_q空间（每线程nc个int64_t）
                                 CACHE_LINE_SIZE * n_tasks * 2;                   // 对齐和缓冲
-                        }else{
+                        } else {
                             cur = ggml_type_size(GGML_TYPE_F32) * node->ne[0] * n_tasks;
                         } break;
                     }
@@ -2977,7 +2977,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         struct ggml_tensor * node = cgraph->nodes[node_n];
         struct ggml_quant_info * qinfo = &cgraph->act_quant_info[node_n];
         if (node->type == GGML_TYPE_Q16_SA && qinfo->name[0] != '\0') {
-            GGML_ASSERT(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_UNARY|| node->op == GGML_OP_SOFT_MAX);
+            GGML_ASSERT(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_UNARY);
             const int qk = QK16_SA;
             const int64_t n = ggml_nelements(node);
             const int nb = n / qk;

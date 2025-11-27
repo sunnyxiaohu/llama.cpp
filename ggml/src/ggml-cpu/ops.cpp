@@ -8,7 +8,6 @@
 #include "vec.h"
 
 #include <float.h>
-#include <limits>
 
 // ggml_compute_forward_dup
 
@@ -5939,7 +5938,7 @@ static void ggml_compute_forward_soft_max_f32(
         float       * mp_f32 = src1 ? (float       *)((char *) src1->data) + (i1%ne01)*ne00 : NULL;
 
         ggml_vec_cpy_f32  (nc, wp, sp);
-        ggml_vec_scale_f32(nc, wp, scale); // 浮点模型需要注意是否进行了scale融合
+        ggml_vec_scale_f32(nc, wp, scale);
         if (mp_f32) {
             if (use_f16) {
                 for (int i = 0; i < nc; ++i) {
@@ -5978,25 +5977,21 @@ static void ggml_compute_forward_soft_max_f32(
 }
 
 void ggml_compute_forward_soft_max(
-    const ggml_compute_params * params,
-          ggml_tensor * dst) {
+        const ggml_compute_params * params,
+              ggml_tensor * dst) {
 
-const ggml_tensor * src0 = dst->src[0];
+    const ggml_tensor * src0 = dst->src[0];
 
-switch (dst->type) {
-    case GGML_TYPE_F32:
-        {
-            ggml_compute_forward_soft_max_f32(params, dst);
-        } break;
-    case GGML_TYPE_Q16_SA:
-        {
-            ggml_compute_forward_soft_max_q(params, dst);
-        } break;
-    default:
-        {
-            GGML_ABORT("fatal error");
-        }
-}
+    switch (src0->type) {
+        case GGML_TYPE_F32:
+            {
+                ggml_compute_forward_soft_max_f32(params, dst);
+            } break;
+        default:
+            {
+                GGML_ABORT("fatal error");
+            }
+    }
 }
 
 

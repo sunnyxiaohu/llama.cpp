@@ -6325,7 +6325,7 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
         // 处理该节点激活的量化信息
         // TDL: 支持更多的op和类型
         if (node->type == GGML_TYPE_Q16_SA) {
-            if (!(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_UNARY || node->op == GGML_OP_SOFT_MAX)) {
+            if (!(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_UNARY )) {
                 continue;
             };
             char expected_name[256];
@@ -6338,16 +6338,6 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
                 }
                 const char* num = node->name + 9;
                 snprintf(expected_name, sizeof(expected_name), "blk.%s.ffn.act_fn", num);
-            }else if (node->op == GGML_OP_SOFT_MAX) {
-                const char* num_start = node->name + 4;
-                char num_str[32] = {0};
-                int num_len = 0;
-                while (num_start[num_len] >= '0' && num_start[num_len] <= '9') {
-                    num_str[num_len] = num_start[num_len];
-                    num_len++;
-                }
-                num_str[num_len] = '\0';
-                snprintf(expected_name, sizeof(expected_name), "blk.%s.attn_softmax", num_str);
             } else { // 含weight的node，通过weight对应的node名前缀进行匹配
                 struct ggml_tensor * weight = NULL;
                 if (node->op == GGML_OP_MUL_MAT) {
