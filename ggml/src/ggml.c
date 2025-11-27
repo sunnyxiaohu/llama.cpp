@@ -3588,6 +3588,42 @@ static struct ggml_tensor * ggml_soft_max_impl(
     return result;
 }
 
+static struct ggml_tensor * ggml_soft_max_impl_q(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,
+        struct ggml_tensor  * mask,
+        float                 scale,
+        float                 max_bias,
+        bool                  inplace) {
+    GGML_ASSERT(ggml_is_contiguous(a));
+
+    if (mask) {
+        GGML_ASSERT(mask->type == GGML_TYPE_F16 || mask->type == GGML_TYPE_F32);
+        GGML_ASSERT(ggml_is_contiguous(mask));
+        GGML_ASSERT(ggml_is_matrix(mask));
+        GGML_ASSERT(mask->ne[0] == a->ne[0]);
+        GGML_ASSERT(mask->ne[1] >= a->ne[1]);
+    }
+
+    if (max_bias > 0.0f) {
+        GGML_ASSERT(mask);
+    }
+
+    // struct ggml_tensor * result = inplace ? ggml_view_tensor(ctx, a) : ggml_dup_tensor(ctx, a);
+    struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_Q16_SA, 4, a->ne);
+    struct ggml_tensor * result_fake = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, a->ne);
+
+    float params[] = { scale, max_bias };
+    ggml_set_op_params(result, params, sizeof(params));
+
+    result->op     = GGML_OP_SOFT_MAX;
+    result->src[0] = a;
+    result->src[1] = mask;
+    result->src[2] = result_fake;
+
+    return result;
+}
+
 struct ggml_tensor * ggml_soft_max(
         struct ggml_context * ctx,
         struct ggml_tensor  * a) {
@@ -3599,6 +3635,15 @@ struct ggml_tensor * ggml_soft_max_inplace(
         struct ggml_tensor  * a) {
     return ggml_soft_max_impl(ctx, a, NULL, 1.0f, 0.0f, true);
 }
+
+struct ggml_tensor * ggml_soft_max_ext_q(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,
+        struct ggml_tensor  * mask,
+        float                 scale,
+        float                 max_bias) {
+    return ggml_soft_max_impl_q(ctx, a, mask, scale, max_bias, false);
+    }
 
 struct ggml_tensor * ggml_soft_max_ext(
         struct ggml_context * ctx,
