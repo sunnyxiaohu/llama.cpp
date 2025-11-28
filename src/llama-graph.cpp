@@ -1713,7 +1713,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         bool has_softmax_qinfo = false;
         if (act_qinfos_by_name && !act_qinfos_by_name->empty()) {
             for (const auto& kv : *act_qinfos_by_name) {
-                if (kv.first.find("softmax") != std::string::npos || kv.first.find("attn") != std::string::npos) {
+                if (kv.first.find("softmax") != std::string::npos ) {
                     has_softmax_qinfo = true;
                     break;
                 }

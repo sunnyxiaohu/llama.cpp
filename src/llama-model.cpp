@@ -7154,10 +7154,20 @@ struct llm_build_qwen3 : public llm_graph_context {
         ggml_tensor * inp_pos = build_inp_pos();
 
         ggml_build_forward_expand(gf, inp_pos);
+        // 检查是否有 rope 的量化信息（只要判断是否包含 attn_rot_embd_q）
+        bool has_rope_qinfo = false;
+        if (!model.act_qinfos_by_name.empty()) {
+            for (const auto& kv : model.act_qinfos_by_name) {
+                if (kv.first.find("attn_rot_embd_q") != std::string::npos) {
+                    has_rope_qinfo = true;
+                    break;
+                }
+            }
+        }
 
         // 使用输入张量方式构建旋转矩阵
         ggml_tensor * rope_rot_matrices_precomputed = nullptr;
-        if (model.rope_cos_diag_matrices != nullptr && model.rope_sin_diag_matrices != nullptr) {
+        if (model.rope_cos_diag_matrices != nullptr && model.rope_sin_diag_matrices != nullptr && has_rope_qinfo ) {
             rope_rot_matrices_precomputed = build_inp_rope_matrices(
                 model.rope_cos_diag_matrices,
                 model.rope_sin_diag_matrices,
@@ -7194,17 +7204,6 @@ struct llm_build_qwen3 : public llm_graph_context {
 
                 Qcur = build_norm_lut(Qcur, model.layers[il].attn_q_norm, NULL, model.lut_inv, LLM_NORM_RMS, il);
                 cb(Qcur, "Qcur_normed", il);
-
-                // 检查是否有 rope 的量化信息（只要判断是否包含 attn_rot_embd_q）
-                bool has_rope_qinfo = false;
-                if (!model.act_qinfos_by_name.empty()) {
-                    for (const auto& kv : model.act_qinfos_by_name) {
-                        if (kv.first.find("attn_rot_embd_q") != std::string::npos) {
-                            has_rope_qinfo = true;
-                            break;
-                        }
-                    }
-                }
 
                 // 只有当检测到有 rope 的量化信息时才使用旋转矩阵结合 matmul 的方式
                 if (has_rope_qinfo && rope_rot_matrices_precomputed != nullptr) {
