@@ -21,7 +21,7 @@ __global__ void dequantize_and_quantize_f32_to_q16_sa_kernel(const float * f32_d
     float f_val = f32_data[i];
 
     // 使用目标数据中已有的量化参数
-    float scale = __float2half(q16_data[block_index].scale);
+    float scale = __half2float(q16_data[block_index].scale);
     int16_t zero_point = q16_data[block_index].zero_point;
 
     // 计算逆scale
@@ -152,25 +152,27 @@ void ggml_cuda_mul_mat_q(
     const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
 
     const int64_t s01 = src0->nb[1] / ts_src0;
-    const int64_t s1  =  dst->nb[1] / ts_dst;
+    // 对于 Q16_SA 输出，我们使用临时 F32 buffer，stride 应该是 ne0 而不是基于 Q16_SA nb 计算
+    const int64_t s1  = (dst->type == GGML_TYPE_Q16_SA) ? ne0 : (dst->nb[1] / ts_dst);
     const int64_t s02 = src0->nb[2] / ts_src0;
-    const int64_t s2  =  dst->nb[2] / ts_dst;
+    const int64_t s2  = (dst->type == GGML_TYPE_Q16_SA) ? (ne0 * ne1) : (dst->nb[2] / ts_dst);
     const int64_t s03 = src0->nb[3] / ts_src0;
-    const int64_t s3  =  dst->nb[3] / ts_dst;
+    const int64_t s3  = (dst->type == GGML_TYPE_Q16_SA) ? (ne0 * ne1 * ne2) : (dst->nb[3] / ts_dst);
 
     const bool use_stream_k = GGML_CUDA_CC_IS_NVIDIA(cc) && ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_VOLTA;
 
-    if (dst->type == GGML_TYPE_Q16_SA) {
-        // 为Q16_SA输出额外申请浮点类型内存
-        ggml_cuda_pool_alloc<float> dst_q16_SA(ctx.pool(), ne0 * ne1 * ne2 * ne3);
-        dst_d = (float *) dst_q16_SA.get();
-    }
-
     if (!ids) {
-        if (dst->type == GGML_TYPE_Q16_SA) {
+        if (dst->type == GGML_TYPE_Q16_SA && src0->type == GGML_TYPE_Q4_SA) {
+            // 为Q16_SA输出额外申请浮点类型内存
+            ggml_cuda_pool_alloc<float> dst_q16_SA(ctx.pool(), ne0 * ne1 * ne2 * ne3);
+            dst_d = (float *) dst_q16_SA.get();
             const size_t nbytes_src1_q16_SA = ne13*ne12 * ne11*ne10_padded * sizeof(block_q16_SA)/QK16_SA +
                 get_mmq_x_max_host(cc)*sizeof(block_q16_SA_mmq);
             ggml_cuda_pool_alloc<char> src1_q16_SA(ctx.pool(), nbytes_src1_q16_SA);
+            
+            ggml_cuda_pool_alloc<float> custom_qinfo_dev(ctx.pool());
+            float * custom_qinfo_ptr = nullptr;
+            
             if (src1->type == GGML_TYPE_Q16_SA) {
                 // If src1 is already Q16_SA, we can use it directly
                 // Just copy it to our format
@@ -179,20 +181,30 @@ void ggml_cuda_mul_mat_q(
                 const int64_t s11 = src1->nb[1] / ts_src1;
                 const int64_t s12 = src1->nb[2] / ts_src1;
                 const int64_t s13 = src1->nb[3] / ts_src1;
-                float src1_scale;
-                float src1_zp;
-                memcpy(&src1_scale, (float *) src1->op_params + 0, sizeof(float));
-                memcpy(&src1_zp, (float *) src1->op_params + 1, sizeof(float));
-                // float custom_qinfo[] = {src1_scale, src1_zp};
-                float custom_qinfo[] = {};
+                
+                const float * custom_qinfo_host = (src0->type == GGML_TYPE_Q4_SA) ? (const float *) src1->op_params : nullptr;
+
+                if (custom_qinfo_host) {
+                    // 分配并拷贝量化参数到设备
+                    custom_qinfo_ptr = custom_qinfo_dev.alloc(2);
+                    CUDA_CHECK(cudaMemcpyAsync(custom_qinfo_ptr, custom_qinfo_host, 2*sizeof(float),
+                                               cudaMemcpyHostToDevice, stream));
+                }
+                
                 quantize_mmq_q16_SA_cuda(src1_d, nullptr, src1_q16_SA.get(), src0->type,
-                    ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, nullptr, stream);
+                    ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, custom_qinfo_ptr, stream);
                 CUDA_CHECK(cudaGetLastError());
-                // return;
             }
 
-            const int64_t s12 = ne11*ne10_padded * sizeof(block_q16_SA)/(QK16_SA*sizeof(int));
-            const int64_t s13 = ne12*s12;
+            // const int64_t s12 = ne11*ne10_padded * sizeof(block_q16_SA)/(QK16_SA*sizeof(int));
+            // src1 已通过 quantize_mmq_q16_SA 函数量化为 block_q16_SA_mmq 格式，其数据排布规则为：
+            //   y[ 核块索引 ][ 列索引 ]，其中一个核块（kblock）包含 4*QK16_SA = 128 个元素
+            // 因此，通道/样本间的步长计算必须以 int 类型为单位（因入参 args.y 的类型为 int*），
+            // 计算时需采用 block_q16_SA_mmq 的尺寸与核块数量（ne10_padded / 128），而非 block_q16_SA 的相关参数。
+            const int64_t block_size_ints_q16_mmq = sizeof(block_q16_SA_mmq) / sizeof(int);
+            const int64_t kblocks_q16_mmq = ne10_padded / (4*QK16_SA); // 128-element blocks
+            const int64_t s12 = ne11 * kblocks_q16_mmq * block_size_ints_q16_mmq; // stride_channel_y (ints)
+            const int64_t s13 = ne12 * s12;                                       // stride_sample_y  (ints)
 
             const mmq_args args = {
                 src0_d, src0->type, (const int *) src1_q16_SA.ptr, nullptr, nullptr, dst_d,
@@ -204,8 +216,8 @@ void ggml_cuda_mul_mat_q(
 
             // 计算完成后，将浮点结果量化为Q16_SA格式
             // 使用dst->data中已有的量化参数
-            // dequantize_and_quantize_f32_to_q16_sa_cuda(dst_d, (block_q16_SA *)dst->data,
-            //                                            ne0*ne1*ne2*ne3, stream);
+            dequantize_and_quantize_f32_to_q16_sa_cuda(dst_d, (block_q16_SA *)dst->data,
+                                                       ne0*ne1*ne2*ne3, stream);
 
             return;
         } else {

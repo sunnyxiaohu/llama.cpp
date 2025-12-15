@@ -562,10 +562,10 @@ struct test_case {
             double err = nmse(f1.data(), f2.data(), f1.size());
             if (err > ud->max_err) {
                 printf("[%s] NMSE = %.9f > %.9f ", ggml_op_desc(t1), err, ud->max_err);
-                //for (int i = 0; i < (int) f1.size(); i++) {
+                // for (int i = 0; i < (int) f1.size(); i++) {
                 //    printf("%5d %9.6f %9.6f, diff = %9.6f\n", i, f1[i], f2[i], f1[i] - f2[i]);
-                //}
-                //printf("\n");
+                // }
+                // printf("\n");
                 //exit(1);
                 ud->ok = false;
             }
@@ -2072,6 +2072,59 @@ struct test_mul_mat : public test_case {
         ggml_set_name(out, "out");
 
         return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        // 默认随机初始化
+        test_case::initialize_tensors(ctx);
+
+        // 当 A 为 Q4_SA、B 为 F32 时，为 B 写入量化参数（scale/zero_point），后续 CUDA 端可读取 op_params
+        if (type_a != GGML_TYPE_Q4_SA || type_b != GGML_TYPE_F32) {
+            return;
+        }
+
+        // 遍历张量，遇到名为 "b" 的张量即计算量化参数并写回 op_params
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+            const char * name = ggml_get_name(t);
+            if (!name || strcmp(name, "b") != 0) {
+                continue;
+            }
+
+            GGML_ASSERT(t->type == GGML_TYPE_F32);
+            const int64_t ne = ggml_nelements(t);
+            if (ne == 0) {
+                break;
+            }
+
+            std::vector<float> host(ne);
+            ggml_backend_tensor_get(t, host.data(), 0, ne * sizeof(float));
+
+            float min_val = FLT_MAX;
+            float max_val = -FLT_MAX;
+            for (int64_t i = 0; i < ne; ++i) {
+                min_val = fminf(min_val, host[i]);
+                max_val = fmaxf(max_val, host[i]);
+            }
+
+            const int16_t quant_min = - (1 << 15);
+            const int16_t quant_max = (1 << 15) - 1;
+
+            float scale = (max_val - min_val) / (quant_max - quant_min);
+            float zero_point = 0.0f;
+            if (scale != 0.0f) {
+                const float inv_scale = 1.0f / scale;
+                const float zp_f = (float) quant_min - roundf(min_val * inv_scale);
+                zero_point = fminf(fmaxf(zp_f, (float) quant_min), (float) quant_max);
+            }
+
+            float qparams[2] = { scale, zero_point };
+            memcpy(t->op_params, qparams, sizeof(qparams));
+
+            float qparams_out[2];
+            memcpy(qparams_out, t->op_params, sizeof(qparams_out));
+            GGML_ASSERT(std::isfinite(qparams_out[0]) && std::isfinite(qparams_out[1]));
+            break;
+        }
     }
 };
 

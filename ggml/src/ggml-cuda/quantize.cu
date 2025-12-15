@@ -256,20 +256,21 @@ static __global__ void quantize_mmq_q16_SA(
     const int16_t quant_max = (1 << 15) - 1;
 
     // Quantize the 4 values
+    // 超出边界时填充 zero_point 而不是 0，这样反量化后值为 0
     int16_t q[4];
-    q[0] = (i0 + 0 < ne00) ? fmaxf(fminf(roundf(xi.x*inv_scale) + zero_point, quant_max), quant_min) : 0;
-    q[1] = (i0 + 1 < ne00) ? fmaxf(fminf(roundf(xi.y*inv_scale) + zero_point, quant_max), quant_min) : 0;
-    q[2] = (i0 + 2 < ne00) ? fmaxf(fminf(roundf(xi.z*inv_scale) + zero_point, quant_max), quant_min) : 0;
-    q[3] = (i0 + 3 < ne00) ? fmaxf(fminf(roundf(xi.w*inv_scale) + zero_point, quant_max), quant_min) : 0;
+    q[0] = (i0 + 0 < ne00) ? fmaxf(fminf(roundf(xi.x*inv_scale) + zero_point, quant_max), quant_min) : zero_point;
+    q[1] = (i0 + 1 < ne00) ? fmaxf(fminf(roundf(xi.y*inv_scale) + zero_point, quant_max), quant_min) : zero_point;
+    q[2] = (i0 + 2 < ne00) ? fmaxf(fminf(roundf(xi.z*inv_scale) + zero_point, quant_max), quant_min) : zero_point;
+    q[3] = (i0 + 3 < ne00) ? fmaxf(fminf(roundf(xi.w*inv_scale) + zero_point, quant_max), quant_min) : zero_point;
 
     // Write quantized values to global memory
-    if (i0 + 0 < ne00) y[ib].qs[iqs + 0] = q[0];
-    if (i0 + 1 < ne00) y[ib].qs[iqs + 1] = q[1];
-    if (i0 + 2 < ne00) y[ib].qs[iqs + 2] = q[2];
-    if (i0 + 3 < ne00) y[ib].qs[iqs + 3] = q[3];
-
-    // Write scale and zero_point (only one thread per block should do this)
-    if (iqs == 0) {
+    if (i0 + 0 < ne0) y[ib].qs[iqs + 0] = q[0];
+    if (i0 + 1 < ne0) y[ib].qs[iqs + 1] = q[1];
+    if (i0 + 2 < ne0) y[ib].qs[iqs + 2] = q[2];
+    if (i0 + 3 < ne0) y[ib].qs[iqs + 3] = q[3];
+    
+    // Write scale and zero_point (only one thread per slot should do this)
+    if (iqs % QK16_SA == 0) {
         y[ib].scale[iqs/32] = __float2half(scale_val);
         y[ib].zero_point[iqs/32] = zero_point;
     }

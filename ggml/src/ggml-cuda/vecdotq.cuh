@@ -44,39 +44,58 @@ template <int vdr> static __device__ __forceinline__ float vec_dot_q4_0_q8_1_imp
 }
 
 #define VDR_Q4_SA_Q16_SA_MMVQ 2
-#define VDR_Q4_SA_Q16_SA_MMQ  4
+#define VDR_Q4_SA_Q16_SA_MMQ  4  // 每次处理 4 个 v[i] (32 个 4-bit 值) 配对 16 个 u[] (32 个 int16_t)
 
 // q4_SA 与 q16_SA 的向量点积实现
 template <int vdr> static __device__ __forceinline__ float vec_dot_q4_SA_q16_SA_impl(
     const int * __restrict__ v, const int * __restrict__ u,
-    const ggml_half & d4, const ggml_half & d16, const int16_t & zp16) {
+    const float d4, const float d16, const int16_t & zp16) {
 
     int sumi = 0;
     int sumq4 = 0;
 
+    // v[] 和 u[] 都是交错布局（匹配 Q4_SA 的存储方式）：
+    // v[i] 包含 8 个交错的 q4 值，对应元素索引 4*i, 4*i+16, 4*i+1, 4*i+17, ...
+    // u[4*i+j] 包含 2 个交错的 q16 值，排列方式与 v[] 匹配
+    //
+    // vdr=4 时：
+    // v[0..3] = 4 个 int，共 32 个 q4 元素
+    // u[0..15] = 16 个 int，共 32 个 q16 元素
+
 #pragma unroll
     for (int i = 0; i < vdr; ++i) {
-        const int vi0 = (v[i] >> 0) & 0x0F0F0F0F;
-        const int vi1 = (v[i] >> 4) & 0x0F0F0F0F;
+        // v[i] 包含 8 个交错的 q4 值
+        const int q4_0 = ((v[i] >>  0) & 0xF) - 8;
+        const int q4_1 = ((v[i] >>  4) & 0xF) - 8;
+        const int q4_2 = ((v[i] >>  8) & 0xF) - 8;
+        const int q4_3 = ((v[i] >> 12) & 0xF) - 8;
+        const int q4_4 = ((v[i] >> 16) & 0xF) - 8;
+        const int q4_5 = ((v[i] >> 20) & 0xF) - 8;
+        const int q4_6 = ((v[i] >> 24) & 0xF) - 8;
+        const int q4_7 = ((v[i] >> 28) & 0xF) - 8;
 
-        // SIMD dot product of quantized values
-        sumi = ggml_cuda_dp4a(vi0, u[2*i+0], sumi);
-        sumi = ggml_cuda_dp4a(vi1, u[2*i+1], sumi);
+        // u[4*i+j] 包含 2 个交错的 q16 值（与 v[i] 的布局匹配）
+        const int16_t q16_0 = (int16_t)(u[4*i+0] & 0xFFFF);
+        const int16_t q16_1 = (int16_t)(u[4*i+0] >> 16);
+        const int16_t q16_2 = (int16_t)(u[4*i+1] & 0xFFFF);
+        const int16_t q16_3 = (int16_t)(u[4*i+1] >> 16);
+        const int16_t q16_4 = (int16_t)(u[4*i+2] & 0xFFFF);
+        const int16_t q16_5 = (int16_t)(u[4*i+2] >> 16);
+        const int16_t q16_6 = (int16_t)(u[4*i+3] & 0xFFFF);
+        const int16_t q16_7 = (int16_t)(u[4*i+3] >> 16);
+
+        // 点积
+        sumi += q4_0 * q16_0 + q4_1 * q16_1 + q4_2 * q16_2 + q4_3 * q16_3;
+        sumi += q4_4 * q16_4 + q4_5 * q16_5 + q4_6 * q16_6 + q4_7 * q16_7;
 
         // 累加 q4 值用于零点调整
-        // 每个int包含4个4-bit值，需要分别提取
-        sumq4 += (vi0 & 0xF) + ((vi0 >> 8) & 0xF) + ((vi0 >> 16) & 0xF) + ((vi0 >> 24) & 0xF);
-        sumq4 += (vi1 & 0xF) + ((vi1 >> 8) & 0xF) + ((vi1 >> 16) & 0xF) + ((vi1 >> 24) & 0xF);
+        sumq4 += q4_0 + q4_1 + q4_2 + q4_3 + q4_4 + q4_5 + q4_6 + q4_7;
     }
 
-    const float d4_f = __half2float(d4);
-    const float d16_f = __half2float(d16);
-
-    // 应用缩放和零点
-    // Q4_SA公式: x = d4 * q4
-    // Q16_SA公式: x = d16 * q16 - zp16
-    // 点积结果 = d4 * d16 * sum(q4 * q16) - d4 * zp16 * sum(q4)
-    return d4_f * (d16_f * sumi - __int2float_rn(zp16) * sumq4);
+    // Q4_SA: x = d4 * (q4 - 8)
+    // Q16_SA: x = d16 * (q16 - zp16)
+    // 点积 = d4 * d16 * (sum(q4*q16) - zp16 * sum(q4))
+    return d4 * d16 * (sumi - zp16 * sumq4);
 }
 
 #define VDR_Q4_1_Q8_1_MMVQ 2
