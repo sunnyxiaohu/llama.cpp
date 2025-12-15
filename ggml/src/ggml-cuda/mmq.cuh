@@ -232,8 +232,6 @@ static constexpr __host__ __device__ int mmq_get_mma_tile_x_k(ggml_type type) {
 }
 
 #define MMQ_TILE_Y_K (WARP_SIZE + WARP_SIZE/QI8_1)
-// For Q16_SA, each block_q16_SA_mmq is 68 ints: 4 ints (scale+zero_point) + 64 ints (qs)
-// Each row in tile_y stores one complete block_q16_SA_mmq
 #define MMQ_TILE_Y_K_Q16_SA (sizeof(block_q16_SA_mmq) / sizeof(int))
 
 static int mmq_get_granularity_host(const int mmq_x, const int cc) {

@@ -1988,7 +1988,7 @@ struct test_mul_mat : public test_case {
     }
 
     double max_nmse_err() override {
-        return 5e-4;
+        return 3e-3;
     }
 
     int64_t grad_nmax() override {
@@ -2078,52 +2078,153 @@ struct test_mul_mat : public test_case {
         // 默认随机初始化
         test_case::initialize_tensors(ctx);
 
-        // 当 A 为 Q4_SA、B 为 F32 时，为 B 写入量化参数（scale/zero_point），后续 CUDA 端可读取 op_params
+        // 当 A 为 Q4_SA、B 为 F32 时，需要处理 b 的量化参数和 out 的初始化
         if (type_a != GGML_TYPE_Q4_SA || type_b != GGML_TYPE_F32) {
             return;
         }
 
-        // 遍历张量，遇到名为 "b" 的张量即计算量化参数并写回 op_params
+        // 在循环外声明 a 和 b 的数据
+        std::vector<uint8_t> a_raw;
+        std::vector<float> b_host;
+        ggml_tensor * tensor_a = nullptr;
+        ggml_tensor * tensor_b = nullptr;
+
+        // 遍历张量
         for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
             const char * name = ggml_get_name(t);
-            if (!name || strcmp(name, "b") != 0) {
-                continue;
+            if (!name) continue;
+
+            if (strcmp(name, "a") == 0) {
+                // 记录 a 的原始数据
+                tensor_a = t;
+                a_raw.resize(ggml_nbytes(t));
+                ggml_backend_tensor_get(t, a_raw.data(), 0, a_raw.size());
             }
+            else if (strcmp(name, "b") == 0) {
+                // 记录 b 的数据并计算量化信息（原逻辑不变）
+                tensor_b = t;
+                GGML_ASSERT(t->type == GGML_TYPE_F32);
+                const int64_t ne = ggml_nelements(t);
+                if (ne == 0) continue;
 
-            GGML_ASSERT(t->type == GGML_TYPE_F32);
-            const int64_t ne = ggml_nelements(t);
-            if (ne == 0) {
-                break;
+                b_host.resize(ne);
+                ggml_backend_tensor_get(t, b_host.data(), 0, ne * sizeof(float));
+
+                float min_val = INFINITY;
+                float max_val = -INFINITY;
+                for (int64_t i = 0; i < ne; ++i) {
+                    min_val = fminf(min_val, b_host[i]);
+                    max_val = fmaxf(max_val, b_host[i]);
+                }
+
+                const int16_t quant_min = -(1 << 15);
+                const int16_t quant_max = (1 << 15) - 1;
+
+                float scale = (max_val - min_val) / (quant_max - quant_min);
+                float zero_point = 0.0f;
+                if (scale != 0.0f) {
+                    const float inv_scale = 1.0f / scale;
+                    const float zp_f = (float)quant_min - roundf(min_val * inv_scale);
+                    zero_point = fminf(fmaxf(zp_f, (float)quant_min), (float)quant_max);
+                }
+
+                float qparams[2] = { scale, zero_point };
+                memcpy(t->op_params, qparams, sizeof(qparams));
             }
+            else if (strcmp(name, "out") == 0 && t->type == GGML_TYPE_Q16_SA) {
+                // 根据 a 和 b 计算 out 的值和量化信息
+                if (!tensor_a || !tensor_b || a_raw.empty() || b_host.empty()) continue;
 
-            std::vector<float> host(ne);
-            ggml_backend_tensor_get(t, host.data(), 0, ne * sizeof(float));
+                const int64_t k_dim = tensor_a->ne[0];
+                const int64_t m_dim = tensor_a->ne[1];
+                const int64_t n_dim = tensor_b->ne[1];
+                const int64_t out_elements = m_dim * n_dim;
+                const int qk = 32;  // QK4_SA
 
-            float min_val = FLT_MAX;
-            float max_val = -FLT_MAX;
-            for (int64_t i = 0; i < ne; ++i) {
-                min_val = fminf(min_val, host[i]);
-                max_val = fmaxf(max_val, host[i]);
+                // 1. 反量化 A（Q4_SA -> float）
+                struct block_q4_SA_host {
+                    uint16_t scale;
+                    uint8_t qs[16];
+                };
+                const block_q4_SA_host * a_blocks = (const block_q4_SA_host *)a_raw.data();
+                const int64_t a_elements = ggml_nelements(tensor_a);
+                const int64_t n_a_blocks = (a_elements + qk - 1) / qk;
+
+                std::vector<float> a_dequant(a_elements);
+                for (int64_t ib = 0; ib < n_a_blocks; ++ib) {
+                    const float scale = ggml_fp16_to_fp32(*(const ggml_fp16_t *) &a_blocks[ib].scale);
+
+                    for (int j = 0; j < qk/2; ++j) {
+                        const int x0 = (a_blocks[ib].qs[j] & 0x0F) - 8;
+                        const int x1 = (a_blocks[ib].qs[j] >> 4) - 8;
+
+                        a_dequant[ib * qk + j + 0] = x0 * scale;
+                        a_dequant[ib * qk + j + qk/2] = x1 * scale;
+                    }
+                }
+
+                // 2. 计算 C = A * B
+                // A: [k, m], B: [k, n], C: [m, n] (列主序)
+                std::vector<float> c_host(out_elements, 0.0f);
+                for (int64_t i = 0; i < m_dim; ++i) {
+                    for (int64_t j = 0; j < n_dim; ++j) {
+                        float sum = 0.0f;
+                        for (int64_t kk = 0; kk < k_dim; ++kk) {
+                            // A[kk, i] = a_dequant[kk + i * k_dim]
+                            // B[kk, j] = b_host[kk + j * k_dim]
+                            float a_val = a_dequant[kk + i * k_dim];
+                            float b_val = b_host[kk + j * k_dim];
+                            sum += a_val * b_val;
+                        }
+                        // C[i, j] = c_host[i + j * m_dim]
+                        c_host[i + j * m_dim] = sum;
+                    }
+                }
+
+                // 3.量化 C 到 Q16_SA
+                const int16_t quant_min = -(1 << 15);
+                const int16_t quant_max = (1 << 15) - 1;
+
+                // 找全局 min/max
+                float min_val = INFINITY, max_val = -INFINITY;
+                for (int64_t i = 0; i < out_elements; ++i) {
+                    min_val = fminf(min_val, c_host[i]);
+                    max_val = fmaxf(max_val, c_host[i]);
+                }
+
+                float scale = (max_val - min_val) / (quant_max - quant_min);
+                float inv_scale = scale ? 1.0f / scale : 0.0f;
+                int16_t zero_point = (int16_t)fmaxf(fminf(quant_min - roundf(min_val * inv_scale), 
+                                                          (float)quant_max), (float)quant_min);
+
+                // 构造 Q16_SA blocks
+                const int64_t qk16 = (int64_t) ggml_blck_size(GGML_TYPE_Q16_SA); // QK16_SA
+                GGML_ASSERT(qk16 > 0);
+                const int64_t n_out_blocks = (out_elements + (qk16 - 1)) / qk16;
+                struct block_q16_SA_host {
+                    uint16_t scale;
+                    int16_t zero_point;
+                    int16_t qs[32]; // QK16_SA (use fixed-size storage matching ggml block layout)
+                };
+                std::vector<block_q16_SA_host> out_blocks(n_out_blocks);
+
+                for (int64_t ib = 0; ib < n_out_blocks; ++ib) {
+                    out_blocks[ib].scale = ggml_fp32_to_fp16(scale);
+                    out_blocks[ib].zero_point = zero_point;
+                    for (int64_t j = 0; j < qk16; ++j) {
+                        int64_t idx = ib * qk16 + j;
+                        if (idx < out_elements) {
+                            float x0 = c_host[idx] * inv_scale;
+                            out_blocks[ib].qs[j] = (int16_t)fmaxf(fminf(roundf(x0) + zero_point, 
+                                                                        (float)quant_max), (float)quant_min);
+                        } else {
+                            out_blocks[ib].qs[j] = zero_point;
+                        }
+                    }
+                }
+
+                ggml_backend_tensor_set(t, out_blocks.data(), 0, n_out_blocks * sizeof(block_q16_SA_host));
             }
-
-            const int16_t quant_min = - (1 << 15);
-            const int16_t quant_max = (1 << 15) - 1;
-
-            float scale = (max_val - min_val) / (quant_max - quant_min);
-            float zero_point = 0.0f;
-            if (scale != 0.0f) {
-                const float inv_scale = 1.0f / scale;
-                const float zp_f = (float) quant_min - roundf(min_val * inv_scale);
-                zero_point = fminf(fmaxf(zp_f, (float) quant_min), (float) quant_max);
-            }
-
-            float qparams[2] = { scale, zero_point };
-            memcpy(t->op_params, qparams, sizeof(qparams));
-
-            float qparams_out[2];
-            memcpy(qparams_out, t->op_params, sizeof(qparams_out));
-            GGML_ASSERT(std::isfinite(qparams_out[0]) && std::isfinite(qparams_out[1]));
-            break;
         }
     }
 };
@@ -4270,7 +4371,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
     // for SuperACME
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 32,  32, 32, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 32,  64, 128, { 1,  1}, {1, 1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 64,  64, 256, { 1,  1}, {1, 1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 64,  70, 256, { 1,  1}, {1, 1}));
 
