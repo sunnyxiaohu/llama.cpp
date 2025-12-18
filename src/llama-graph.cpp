@@ -1682,6 +1682,12 @@ ggml_tensor * llm_graph_context::build_attn_mha(
 
         cur = ggml_reshape_2d(ctx0, cur, cur->ne[0]*n_head, n_tokens);
     } else {
+        // 这里是当kvcache是Q16_SA或者Q4_SA时，转换为浮点之后再进行浮点的ggml_mul_mat计算，当全定点时这里就不需要数据类型转换了
+        // 全部算子全定点时注释掉这块代码，这块代码是为了测试仅kvcache量化的情况下增加的
+        if (k->type == GGML_TYPE_Q4_SA || k->type == GGML_TYPE_Q16_SA) {
+            struct ggml_tensor * k_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, k->ne);
+            k = ggml_cpy(ctx0, k, k_cpy);
+        }
         ggml_tensor * kq = ggml_mul_mat(ctx0, k, q);
 
         // note: this op tends to require high floating point range
@@ -1735,6 +1741,12 @@ ggml_tensor * llm_graph_context::build_attn_mha(
 
         if (!v_trans) {
             // note: avoid this branch
+            // 这里是当kvcache是Q16_SA或者Q4_SA时，转换为浮点之后再进行浮点的ggml_mul_mat计算，当全定点时这里就不需要数据类型转换了
+            // 全部算子全定点时注释掉这块代码，这块代码是为了测试仅kvcache量化的情况下增加的
+            if (v->type == GGML_TYPE_Q4_SA || v->type == GGML_TYPE_Q16_SA) {
+                struct ggml_tensor * v_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, v->ne);
+                v = ggml_cpy(ctx0, v, v_cpy);
+            }
             v = ggml_cont(ctx0, ggml_transpose(ctx0, v));
         }
 
