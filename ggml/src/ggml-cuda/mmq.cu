@@ -3,52 +3,6 @@
 
 #include <vector>
 
-
-__global__ void dequantize_and_quantize_f32_to_q16_sa_kernel(const float * f32_data, block_q16_SA * q16_data,
-                                                             int64_t n_elements) {
-    // 每个线程处理一个元素
-    int64_t i = blockIdx.x * blockDim.x + threadIdx.x;
-
-    if (i >= n_elements) {
-        return;
-    }
-
-    // 计算block索引和在block内的索引
-    int64_t block_index = i / QK16_SA;
-    int64_t in_block_index = i % QK16_SA;
-
-    // 获取浮点值
-    float f_val = f32_data[i];
-
-    // 使用目标数据中已有的量化参数
-    float scale = __half2float(q16_data[block_index].scale);
-    int16_t zero_point = q16_data[block_index].zero_point;
-
-    // 计算逆scale
-    float inv_scale = scale != 0.0f ? 1.0f / scale : 0.0f;
-
-    // 量化参数限制
-    const int16_t quant_min = -(1 << 15);
-    const int16_t quant_max = (1 << 15) - 1;
-
-    // 量化值
-    int16_t q_val = fmaxf(fminf(roundf(f_val * inv_scale) + zero_point, quant_max), quant_min);
-
-    // 写入量化值到全局内存
-    q16_data[block_index].qs[in_block_index] = q_val;
-}
-
-static void dequantize_and_quantize_f32_to_q16_sa_cuda(const float * f32_data, block_q16_SA * q16_data,
-                                                       int64_t n_elements, cudaStream_t stream) {
-    // 启动CUDA内核进行量化
-    const int num_blocks = (n_elements + CUDA_QUANTIZE_BLOCK_SIZE_MMQ - 1) / CUDA_QUANTIZE_BLOCK_SIZE_MMQ;
-    const int num_threads = CUDA_QUANTIZE_BLOCK_SIZE_MMQ;
-
-    dequantize_and_quantize_f32_to_q16_sa_kernel<<<num_blocks, num_threads, 0, stream>>>(
-        f32_data, q16_data, n_elements);
-    CUDA_CHECK(cudaGetLastError());
-}
-
 static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream) {
     switch (args.type_x) {
         case GGML_TYPE_Q4_0:

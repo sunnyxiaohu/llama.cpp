@@ -4374,6 +4374,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 32,  32, 32, { 1,  1}, {1, 1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 64,  64, 256, { 1,  1}, {1, 1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 64,  70, 256, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 64,  2, 1024, { 1,  1}, {1, 1}));
 
 #if 1
     for (ggml_type type_a : base_types) {

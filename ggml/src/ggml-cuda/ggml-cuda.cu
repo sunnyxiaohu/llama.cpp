@@ -2678,19 +2678,17 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                     assert(n % qk == 0);
 
                     // set output quant info
-                    block_q16_SA* dst_y = (block_q16_SA*)(node->data);
+                    // 注意：使用 uint16_t 而不是 ggml_half，因为在 .cu 文件中
+                    // ggml_half = half (浮点类型)，会导致整数到浮点的隐式转换
                     for (int i = 0; i < nb; i++) {
-                        ggml_half scale = GGML_FP32_TO_FP16(qinfo->scale);
-                        cudaError_t err = cudaMemcpy(&dst_y[i].scale, &scale,
-                                        sizeof(ggml_half), cudaMemcpyHostToDevice);
-                        err = cudaMemcpy(&dst_y[i].zero_point, &qinfo->zero_point,
-                                        sizeof(int16_t), cudaMemcpyHostToDevice);
-                        // int16_t check_value;
-                        // err = cudaMemcpy(&check_value, &dst_y[i].zero_point, sizeof(int16_t), cudaMemcpyDeviceToHost);
+                        uint16_t scale = GGML_FP32_TO_FP16(qinfo->scale);
+                        cudaError_t err = cudaMemcpy((char*)node->data + i * sizeof(block_q16_SA), &scale,
+                                        sizeof(uint16_t), cudaMemcpyHostToDevice);
+                        err = cudaMemcpy((char*)node->data + i * sizeof(block_q16_SA) + sizeof(uint16_t), 
+                                        &qinfo->zero_point, sizeof(int16_t), cudaMemcpyHostToDevice);
                         if (err != cudaSuccess) {
-                            GGML_LOG_ERROR("CUDA error writing to dst_y[%d].zero_point: %s\n", i, cudaGetErrorString(err));
+                            GGML_LOG_ERROR("CUDA error writing to dst[%d]: %s\n", i, cudaGetErrorString(err));
                         }
-                        // GGML_LOG_INFO("%s: %s, scale: %f, zp: %d\n", __func__, node->name, qinfo->scale, qinfo->zero_point);
                     }
                     if (node->op == GGML_OP_MUL_MAT) {
                         float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
@@ -3228,8 +3226,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
         case GGML_OP_CONT:
             return op->src[0]->type != GGML_TYPE_BF16;
         case GGML_OP_DIAG_MASK_INF:
-        case GGML_OP_SOFT_MAX:
             return true;
+        // case GGML_OP_SOFT_MAX:
+        //     return true;
+        case GGML_OP_SOFT_MAX:
+            return false;  // 暂时禁用 CUDA softmax，使用 CPU 版本
         case GGML_OP_SOFT_MAX_BACK: {
             float max_bias = 0.0f;
             memcpy(&max_bias, (const float *) op->op_params + 1, sizeof(float));

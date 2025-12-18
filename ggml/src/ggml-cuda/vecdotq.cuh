@@ -605,16 +605,42 @@ static __device__ __forceinline__ float vec_dot_q4_SA_q16_SA(
     const block_q4_SA * bq4_SA = (const block_q4_SA *) vbq + kbx;
 
     int v[VDR_Q4_SA_Q16_SA_MMVQ];
-    int u[2*VDR_Q4_SA_Q16_SA_MMVQ];
+    int u[4*VDR_Q4_SA_Q16_SA_MMVQ];  // impl expects u[4*i+j], so need 4*vdr elements
+
+    // Q4_SA is stored interleaved: qs[j] has element j in low 4 bits, element j+16 in high 4 bits
+    // So v[i] layout: bit 0-3=A[4*i], bit 4-7=A[4*i+16], bit 8-11=A[4*i+1], bit 12-15=A[4*i+17], ...
+    // impl expects u[4*i+j] = {B[4*i+j], B[4*i+j+16]} (low 16 bits = first half, high 16 bits = second half)
+    // But Q16_SA is stored linearly, so we need to read and interleave
 
 #pragma unroll
     for (int i = 0; i < VDR_Q4_SA_Q16_SA_MMVQ; ++i) {
-        v[i]     = get_int_b2(bq4_SA->qs, iqs + i);
-        u[2*i+0] = get_int_b4(bq16_SA->qs, iqs + i);
-        u[2*i+1] = get_int_b4(bq16_SA->qs, iqs + i + QI4_SA);
+        v[i] = get_int_b2(bq4_SA->qs, iqs + i);
+        
+        // kb is the base element offset within the block for this iteration
+        // iqs can be 0 or 2 (each covers 16 elements), i covers 8 elements per iteration
+        const int kb = 4 * (iqs + i);  // base element index: 0,4 or 8,12
+        
+        // Read linear q16 values and interleave to match q4 layout
+        // Need elements: kb+0, kb+16, kb+1, kb+17, kb+2, kb+18, kb+3, kb+19
+        // get_int_b4(qs, j) returns qs[2*j] and qs[2*j+1]
+        const int y0 = get_int_b4(bq16_SA->qs, kb/2);      // {qs[kb], qs[kb+1]}
+        const int y1 = get_int_b4(bq16_SA->qs, kb/2 + 1);  // {qs[kb+2], qs[kb+3]}
+        const int y8 = get_int_b4(bq16_SA->qs, kb/2 + 8);  // {qs[kb+16], qs[kb+17]}
+        const int y9 = get_int_b4(bq16_SA->qs, kb/2 + 9);  // {qs[kb+18], qs[kb+19]}
+        
+        // Interleave: u[4*i+j] = {B[kb+j], B[kb+j+16]}
+        const uint32_t y0u = (uint32_t) y0;
+        const uint32_t y1u = (uint32_t) y1;
+        const uint32_t y8u = (uint32_t) y8;
+        const uint32_t y9u = (uint32_t) y9;
+
+        u[4*i+0] = (int)((y0u & 0xFFFFu) | ((y8u & 0xFFFFu) << 16));                 // {B[kb+0], B[kb+16]}
+        u[4*i+1] = (int)(((y0u >> 16) & 0xFFFFu) | (((y8u >> 16) & 0xFFFFu) << 16)); // {B[kb+1], B[kb+17]}
+        u[4*i+2] = (int)((y1u & 0xFFFFu) | ((y9u & 0xFFFFu) << 16));                 // {B[kb+2], B[kb+18]}
+        u[4*i+3] = (int)(((y1u >> 16) & 0xFFFFu) | (((y9u >> 16) & 0xFFFFu) << 16)); // {B[kb+3], B[kb+19]}
     }
 
-    return vec_dot_q4_SA_q16_SA_impl<VDR_Q4_SA_Q16_SA_MMVQ>(v, u, bq4_SA->scale, bq16_SA->scale, bq16_SA->zero_point);
+    return vec_dot_q4_SA_q16_SA_impl<VDR_Q4_SA_Q16_SA_MMVQ>(v, u, __half2float(bq4_SA->scale), __half2float(bq16_SA->scale), bq16_SA->zero_point);
 }
 
 static __device__ __forceinline__ float vec_dot_q4_1_q8_1(
