@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -698,6 +699,21 @@ ggml_tensor * llama_kv_cache_unified::cpy_k(ggml_context * ctx, ggml_tensor * k_
             n_tokens*hparams.n_embd_k_gqa(il),
             ggml_row_size(k->type, hparams.n_embd_k_gqa(il))*head_cur);
 
+    // 如果 k_view 是 Q16_SA 类型，需要设置量化信息到 k_view
+    if (k_view->type == GGML_TYPE_Q16_SA) {
+        // 从 rope 的输出量化信息获取（krope 的输出就是 K，所以使用相同的量化信息）
+        char rope_k_qinfo_name[128];
+        snprintf(rope_k_qinfo_name, sizeof(rope_k_qinfo_name), "blk.%d.attn_rot_embd_k.output_act_fake_quant", il);
+        
+        auto it = model.act_qinfos_by_name.find(rope_k_qinfo_name);
+        if (it != model.act_qinfos_by_name.end()) {
+            const std::array<float, 2> & qinfo = it->second;
+            // 直接设置 op_params 到 k_view: [scale, zero_point]
+            memcpy(k_view->op_params, qinfo.data(), sizeof(float) * 2);
+        }
+    }
+
+
     return ggml_cpy(ctx, k_cur, k_view);
 }
 
@@ -723,6 +739,19 @@ ggml_tensor * llama_kv_cache_unified::cpy_v(ggml_context * ctx, ggml_tensor * v_
                 (head_cur)*ggml_element_size(v));
 
         v_cur = ggml_transpose(ctx, v_cur);
+    }
+
+    // 如果 v_view 是 Q16_SA 类型，需要设置量化信息到 v_view
+    if (v_view->type == GGML_TYPE_Q16_SA) {
+        // 从 v_proj 的输出量化信息获取（v_proj 的输出就是 V cache 的输入）
+        char v_proj_qinfo_name[128];
+        snprintf(v_proj_qinfo_name, sizeof(v_proj_qinfo_name), "blk.%d.attn_v.output_act_fake_quant", il);
+        
+        auto it = model.act_qinfos_by_name.find(v_proj_qinfo_name);
+        if (it != model.act_qinfos_by_name.end()) {
+            const std::array<float, 2> & qinfo = it->second;
+            memcpy(v_view->op_params, qinfo.data(), sizeof(float) * 2);
+        }
     }
 
     return ggml_cpy(ctx, v_cur, v_view);

@@ -714,8 +714,32 @@ static void ggml_compute_forward_dup_f32(
                     }
                 }
             } else if (dst->type == GGML_TYPE_Q16_SA) {
-                ggml_from_float_t const quantize_row_q = ggml_get_type_traits_cpu(dst->type)->from_float;
-                quantize_row_q((float *) (char *) src0->data, (char *)dst->data, ne00*ne01*ne02*ne03);
+                // 对于 CPY 操作，直接从 dst->src[1]（k_view/v_view）读取量化信息
+                const float * custom_qinfo = nullptr;
+                
+                if (dst->op == GGML_OP_CPY && dst->src[1] != nullptr && dst->src[1]->op_params != nullptr) {
+                    // 检查 scale 是否有效（不为 0 或 NaN）
+                    float scale;
+                    memcpy(&scale, dst->src[1]->op_params, sizeof(float));
+                    if (scale != 0.0f && !isnan(scale) && !isinf(scale)) {
+                        custom_qinfo = (const float *)dst->src[1]->op_params;
+                    }
+                }
+                
+                // 如果有有效的量化信息，使用 ggml_quantize_chunk；否则使用原来的实现
+                if (custom_qinfo != nullptr) {
+                    // 使用 ggml_quantize_chunk 进行量化，支持 custom_qinfo
+                    ggml_quantize_chunk(GGML_TYPE_Q16_SA, 
+                        (float *) (char *) src0->data, 
+                        (char *)dst->data, 
+                        0, 1, ne00*ne01*ne02*ne03, 
+                        NULL, custom_qinfo);
+                } else {
+                    // 保留原来的实现
+                    ggml_from_float_t const quantize_row_q = ggml_get_type_traits_cpu(dst->type)->from_float;
+                    quantize_row_q((float *) (char *) src0->data, (char *)dst->data, ne00*ne01*ne02*ne03);
+                }
+
             } else if (ggml_get_type_traits_cpu(dst->type)->from_float) {
                 ggml_from_float_t const quantize_row_q = ggml_get_type_traits_cpu(dst->type)->from_float;
 

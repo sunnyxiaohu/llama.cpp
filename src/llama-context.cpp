@@ -2271,7 +2271,7 @@ llama_context * llama_init_from_model(
         params.flash_attn = false;
     }
 
-    if (ggml_is_quantized(params.type_v) && !params.flash_attn) {
+    if (ggml_is_quantized(params.type_v) && params.type_v != GGML_TYPE_Q16_SA && params.type_v != GGML_TYPE_Q4_SA && !params.flash_attn) {
         LLAMA_LOG_ERROR("%s: V cache quantization requires flash_attn\n", __func__);
         return nullptr;
     }
