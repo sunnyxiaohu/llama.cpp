@@ -169,6 +169,7 @@ static constexpr __device__ int get_mmq_y_device() {
 #define MMQ_DP4A_TXS_Q4_K    tile_x_sizes{mmq_y*WARP_SIZE   + mmq_y, mmq_y*WARP_SIZE/QI4_K,                     mmq_y*WARP_SIZE/8 + mmq_y/8}
 #define MMQ_DP4A_TXS_Q5_K    tile_x_sizes{mmq_y*WARP_SIZE*2 + mmq_y, mmq_y*WARP_SIZE/QI5_K   + mmq_y/QI5_K,     mmq_y*WARP_SIZE/8 + mmq_y/8}
 #define MMQ_DP4A_TXS_Q6_K    tile_x_sizes{mmq_y*WARP_SIZE*2 + mmq_y, mmq_y*WARP_SIZE/QI6_K   + mmq_y/QI6_K,     mmq_y*WARP_SIZE/8 + mmq_y/8}
+#define MMQ_DP4A_TXS_Q16_SA  tile_x_sizes{mmq_y*WARP_SIZE   + mmq_y, mmq_y*WARP_SIZE/QI16_SA  + mmq_y/QI16_SA,  mmq_y*WARP_SIZE/QI16_SA  + mmq_y/QI16_SA} // zero_point用sc表示
 
 static constexpr __host__ __device__ tile_x_sizes mmq_get_dp4a_tile_x_sizes(ggml_type type, int mmq_y) {
     switch (type) {
@@ -191,6 +192,7 @@ static constexpr __host__ __device__ tile_x_sizes mmq_get_dp4a_tile_x_sizes(ggml
         case GGML_TYPE_IQ4_XS:  return MMQ_DP4A_TXS_Q8_0;
         case GGML_TYPE_IQ4_NL:  return MMQ_DP4A_TXS_Q8_0;
         case GGML_TYPE_Q4_SA:   return MMQ_DP4A_TXS_Q4_SA;
+        case GGML_TYPE_Q16_SA:  return MMQ_DP4A_TXS_Q16_SA;
         default:                return tile_x_sizes{0, 0, 0};
     }
 }
@@ -343,6 +345,61 @@ template <int mmq_y, int nwarps, bool need_check> static __device__ __forceinlin
         const block_q4_SA * bxi = (const block_q4_SA *) x + kbx0 + i*stride + kbxd;
 
         x_df[i*(WARP_SIZE/QI4_SA) + i/QI4_SA + kbxd] = __half2float(bxi->scale);
+    }
+}
+
+template <int mmq_y, int nwarps, bool need_check> static __device__ __forceinline__ void load_tiles_q16_SA(
+    const char * __restrict__ x, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {
+
+    constexpr tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(GGML_TYPE_Q16_SA, mmq_y);
+    int   * x_qs = (int   *)  x_tile;
+    float * x_df = (float *) (x_qs + txs.qs);
+    int   * x_zp   = (int   *) (x_df + txs.dm);
+
+    const int kbx  = threadIdx.x / QI16_SA;
+    const int kqsx = threadIdx.x % QI16_SA;
+
+#pragma unroll
+    for (int i0 = 0; i0 < mmq_y; i0 += nwarps) {
+        int i = i0 + threadIdx.y;
+
+        if (need_check) {
+            i = min(i, i_max);
+        }
+
+        const block_q16_SA * bxi = (const block_q16_SA *) x + kbx0 + i*stride + kbx;
+        const int qs0 = get_int_b2(bxi->qs, kqsx);
+
+        x_qs[i*(WARP_SIZE + 1) + threadIdx.x] = qs0;
+    }
+
+    const int blocks_per_tile_x_row = WARP_SIZE / QI16_SA;
+    const int kbxd = threadIdx.x % blocks_per_tile_x_row;
+
+#pragma unroll
+    for (int i0 = 0; i0 < mmq_y; i0 += nwarps * QI16_SA) {
+        int i = i0 + threadIdx.y * QI16_SA + threadIdx.x / blocks_per_tile_x_row;
+
+        if (need_check) {
+            i = min(i, i_max);
+        }
+
+        const block_q16_SA * bxi = (const block_q16_SA *) x + kbx0 + i*stride + kbxd;
+
+        x_df[i*(WARP_SIZE/QI16_SA) + i/QI16_SA + kbxd] = __half2float(bxi->scale);
+    }
+
+#pragma unroll
+    for (int i0 = 0; i0 < mmq_y; i0 += nwarps * QI16_SA) {
+        int i = i0 + threadIdx.y * QI16_SA + threadIdx.x / blocks_per_tile_x_row;
+
+        if (need_check) {
+            i = min(i, i_max);
+        }
+
+        const block_q16_SA * bxi = (const block_q16_SA *) x + kbx0 + i*stride + kbxd;
+
+        x_zp[i*(WARP_SIZE/QI16_SA) + i/QI16_SA + kbxd] = bxi->zero_point;
     }
 }
 
@@ -783,6 +840,58 @@ static __device__ __forceinline__ void vec_dot_q4_SA_q16_SA_dp4a(
                 float dot_result = vec_dot_q4_SA_q16_SA_impl<VDR_Q4_SA_Q16_SA_MMQ>
                     (&x_qs[i*(WARP_SIZE + 1) + k0/QR4_SA], u,
                      x_scale, y_scale_val, y_zp_val);
+                sum[j0/nwarps*mmq_y/WARP_SIZE + i0/WARP_SIZE] += dot_result;
+            }
+        }
+    }
+}
+
+template <int mmq_x, int mmq_y, int nwarps>
+static __device__ __forceinline__ void vec_dot_q16_SA_q16_SA_dp4a(
+    const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00) {
+
+    constexpr tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(GGML_TYPE_Q16_SA, mmq_y);
+    const int   * x_qs = (const int   *) x;
+    const float * x_df = (const float *) x_qs + txs.qs;
+    int   * x_sc   = (int   *) (x_df + txs.dm);
+    
+    const int   * y_base = (const int *) y;
+
+
+    for (int k01 = 0; k01 < WARP_SIZE; k01 += QR16_SA*VDR_Q16_SA_Q16_SA_MMQ) {
+        const int k0 = k00 + k01; // 元素索引; k0 / QR16_SA，块索引; k0 / (QR16_SA*QI16_SA), 整数块内索引
+
+#pragma unroll
+        for (int j0 = 0; j0 < mmq_x; j0 += nwarps) {
+            const int j = j0 + threadIdx.y;
+            
+            if (j >= mmq_x) {
+                continue;
+            }
+
+#pragma unroll
+            for (int i0 = 0; i0 < mmq_y; i0 += WARP_SIZE) {
+                const int i = i0 + threadIdx.x;
+
+                const int row_start = j * MMQ_TILE_Y_K_Q16_SA;
+                // const int qs_start = row_start + 6; // 量化参数（qs）在scale[4]（4 个整数） + zp[4]（2 个整数）之后开始
+                const float * y_scale_row = (const float *) (y_base + row_start);
+                const int16_t * y_zp_row = (const int16_t *) (y_base + row_start + 4);
+                const int   * y_qs = (const int *)  (y_base + row_start + 6);                
+                const float y_scale_val = y_scale_row[0];
+                const int16_t y_zp_val = y_zp_row[0];
+            
+                // const float x_scale = x_df[i*(WARP_SIZE/QI16_SA) + i/QI16_SA + k0/(QR16_SA*QI16_SA)];
+                // const int16_t x_zp = x_sc[i*(WARP_SIZE/QI16_SA) + i/QI16_SA + k0/(QR16_SA*QI16_SA)];
+                const float x_scale = x_df[i*(WARP_SIZE/QI16_SA) + i/QI16_SA + k0/(QK16_SA/4)];
+                const int16_t x_zp = x_sc[i*(WARP_SIZE/QI16_SA) + i/QI16_SA + k0/(QK16_SA/4)];                
+                // const int v0 = x_qs[i*(WARP_SIZE + 1) + k0/QR16_SA];
+
+                // k0/QR4_SA = k0/2 是 x_qs 中的 int 偏移
+                // QR16_SA = 0.5, k0 / QR16_SA = 2*k0, QR16_SA*QI16_SA = QK16_SA/4
+                float dot_result = vec_dot_q16_SA_q16_SA_impl<VDR_Q16_SA_Q16_SA_MMQ>
+                    (&x_qs[i*(WARP_SIZE + 1) + 2*k0], y_qs,
+                     x_scale, x_zp, y_scale_val, y_zp_val);
                 sum[j0/nwarps*mmq_y/WARP_SIZE + i0/WARP_SIZE] += dot_result;
             }
         }
@@ -2768,6 +2877,14 @@ struct mmq_type_traits<mmq_x, mmq_y, nwarps, need_check, GGML_TYPE_Q4_SA> {
     static constexpr vec_dot_mmq_t    vec_dot_dp4a = vec_dot_q4_SA_q16_SA_dp4a<mmq_x, mmq_y, nwarps>;
 };
 
+template <int mmq_x, int mmq_y, int nwarps, bool need_check>
+struct mmq_type_traits<mmq_x, mmq_y, nwarps, need_check, GGML_TYPE_Q16_SA> {
+    static constexpr int              vdr          = VDR_Q16_SA_Q16_SA_MMQ;
+    static constexpr load_tiles_mmq_t load_tiles   = load_tiles_q16_SA<mmq_y, nwarps, need_check>;
+    static constexpr vec_dot_mmq_t    vec_dot_mma  = nullptr; // vec_dot_q8_0_q16_SA_mma<mmq_x, mmq_y, nwarps, MMQ_Q8_1_DS_LAYOUT_DS4>;
+    static constexpr vec_dot_mmq_t    vec_dot_dp4a = vec_dot_q16_SA_q16_SA_dp4a<mmq_x, mmq_y, nwarps>;
+};
+
 template <ggml_type type, int mmq_x, int nwarps, bool need_check, bool fixup>
 static __device__ __forceinline__ void mul_mat_q_process_tile(
         const char * __restrict__ x, const int offset_x, const int * __restrict__ y,
@@ -2784,7 +2901,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     extern __shared__ int data_mul_mat_q[];
     int * tile_y = data_mul_mat_q + mmq_x;
     int * tile_x;
-    if (type == GGML_TYPE_Q4_SA) {
+    if ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA)) {
         // 对于Q4_SA x Q16_SA，y是Q16_SA格式，需要用适当的大小分配内存
         tile_x = tile_y + GGML_PAD(mmq_x*MMQ_TILE_Y_K_Q16_SA, nwarps*WARP_SIZE);
     } else {
@@ -2792,10 +2909,13 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
         tile_x = tile_y + GGML_PAD(mmq_x*(WARP_SIZE + WARP_SIZE/QI8_1), nwarps*WARP_SIZE);
     }
 
-// #ifdef NEW_MMA_AVAILABLE
-#if defined(NEW_MMA_AVAILABLE) && type != GGML_TYPE_Q4_SA
-    constexpr vec_dot_mmq_t    vec_dot    = mmq_type_traits<mmq_x, mmq_y, nwarps, need_check, type>::vec_dot_mma;
-    constexpr mmq_write_back_t write_back = mmq_write_back_mma<mmq_x, mmq_y, nwarps, need_check>;
+#ifdef NEW_MMA_AVAILABLE
+    constexpr vec_dot_mmq_t    vec_dot    = ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA))
+        ? mmq_type_traits<mmq_x, mmq_y, nwarps, need_check, type>::vec_dot_dp4a
+        : mmq_type_traits<mmq_x, mmq_y, nwarps, need_check, type>::vec_dot_mma;
+    constexpr mmq_write_back_t write_back = ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA))
+        ? mmq_write_back_dp4a<mmq_x, mmq_y, nwarps, need_check>
+        : mmq_write_back_mma<mmq_x, mmq_y, nwarps, need_check>;
 #else
     constexpr vec_dot_mmq_t    vec_dot    = mmq_type_traits<mmq_x, mmq_y, nwarps, need_check, type>::vec_dot_dp4a;
     constexpr mmq_write_back_t write_back = mmq_write_back_dp4a<mmq_x, mmq_y, nwarps, need_check>;
@@ -2808,7 +2928,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
         load_tiles(x, tile_x, offset_x + kb0, tile_x_max_i, stride_row_x);
 
-        if (type == GGML_TYPE_Q4_SA) {
+        if ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA)) {
             // For Q4_SA x Q16_SA, we need to load Q16_SA blocks
             // ncols_y 是 B 矩阵的行数（n 维度）
             const int block_size_ints = sizeof(block_q16_SA_mmq) / sizeof(int);
@@ -2817,7 +2937,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
             // kb0_q16 是 Q16_SA_mmq 的 k 方向块索引
             // Y 布局: [k_blocks][n_rows][block_size_ints]
             // stride = ncols_y * block_size_ints
-            const int kb0_q16 = kb0 / 4;
+            const int kb0_q16 = (type == GGML_TYPE_Q4_SA) ? kb0 / 4 : kb0; // 4 个 Q4_SA 对应 1 个 Q16_SA
             const int * by0 = y_int + kb0_q16 * ncols_y * block_size_ints;
             
 #pragma unroll
@@ -2854,7 +2974,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
         __syncthreads();
 
-        if (type == GGML_TYPE_Q4_SA) {
+        if ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA)) {
             const int block_size_ints = sizeof(block_q16_SA_mmq) / sizeof(int);
             const int max_row = min(mmq_x, (int)ncols_y);
             
@@ -2862,11 +2982,11 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
             const int blocks_in_this_iter = min(blocks_per_iter, kb0_stop - kb0);
             
             // Convert kb0 to Q16_SA_mmq index and get the second block
-            const int kb0_q16_plus1 = kb0 / 4 + 1;
+            const int kb0_q16_plus1 = (type == GGML_TYPE_Q4_SA) ? kb0 / 4 + 1 : kb0 + 1;
             
             // 仅在当前迭代确实需要时，才加载第二个数据块
             // 只有满足以下两个条件，才需要第二个数据块：
-            // 1.  当前迭代包含的数据块数量 > 4（即对应元素数量超过 128 个）
+            // 1.  当前迭代包含的数据块数量 > 4（即对应元素数量超过 128 个）,4: VDR_Q4_SA_Q16_SA_MMQ
             // 2.  第二个 Q16_SA_mmq 数据块处于 K 维度的有效范围内
             const bool need_second_block = (blocks_in_this_iter > 4) && (kb0_q16_plus1 * 4 < kb0_stop);
             
@@ -2904,7 +3024,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
         __syncthreads();
 
-        if (type == GGML_TYPE_Q4_SA) {
+        if ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA)) {
             // 计算当前迭代实际处理的 block 数量
             const int blocks_in_this_iter = min(blocks_per_iter, kb0_stop - kb0);
             if (blocks_in_this_iter > 4) {
@@ -3015,10 +3135,10 @@ static __global__ void mul_mat_q(
             __syncthreads();
         }
 
-        if (type == GGML_TYPE_Q4_SA) {
+        if ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA)) {
             offset_y += (col_low + jt*mmq_x) * (sizeof(block_q16_SA_mmq)/sizeof(int));
         } else {
-            offset_y += (col_low + jt*mmq_x) * sizeof(block_q8_1_mmq)/sizeof(int);
+            offset_y += (col_low + jt*mmq_x) * (sizeof(block_q8_1_mmq)/sizeof(int));
         }
         offset_dst += it*mmq_y;
 
@@ -3041,7 +3161,7 @@ static __global__ void mul_mat_q(
     // kbc == k block continuous, current index in continuous ijk space.
     int64_t kbc      = (int64_t) blockIdx.x     *nsamples_y*nchannels_y*ntx*nty*blocks_per_ne00 / gridDim.x;
     int64_t kbc_stop = (int64_t)(blockIdx.x + 1)*nsamples_y*nchannels_y*ntx*nty*blocks_per_ne00 / gridDim.x;
-
+    // kbc的值是blocks_per_ne00的倍数，kbc_stop是blocks_per_iter的倍数
     kbc      -= (kbc      % blocks_per_ne00) % blocks_per_iter;
     kbc_stop -= (kbc_stop % blocks_per_ne00) % blocks_per_iter;
 
@@ -3050,6 +3170,7 @@ static __global__ void mul_mat_q(
     int kb0_stop  = min(blocks_per_ne00, kb0_start + kbc_stop - kbc);
     while (kbc < kbc_stop && kb0_stop == blocks_per_ne00) {
         int tmp = kbc;
+        // it索引输出行块，wt索引样本批次，zt索引通道，jt索引输出列块
         const int it = tmp / (nsamples_y*nchannels_y*ntx*blocks_per_ne00);
         tmp -= it * (nsamples_y*nchannels_y*ntx*blocks_per_ne00);
         const int wt = tmp / (nchannels_y*ntx*blocks_per_ne00);
@@ -3098,10 +3219,10 @@ static __global__ void mul_mat_q(
         }
 
         // NOTE(Q4_SA): same rationale as the conventional tiling path above.
-        if (type == GGML_TYPE_Q4_SA) {
+        if ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA)) {
             offset_y += (col_low + jt*mmq_x) * (sizeof(block_q16_SA_mmq)/sizeof(int));
         } else {
-            offset_y += (col_low + jt*mmq_x) * sizeof(block_q8_1_mmq)/sizeof(int);
+            offset_y += (col_low + jt*mmq_x) * (sizeof(block_q8_1_mmq)/sizeof(int));
         }
         offset_dst += it*mmq_y;
 
@@ -3114,7 +3235,7 @@ static __global__ void mul_mat_q(
         mul_mat_q_process_tile<type, mmq_x, nwarps, need_check, fixup>
             (x, offset_x, y + offset_y, ids_dst_shared, dst + offset_dst, tmp_fixup, stride_row_x, ncols_y, stride_col_dst,
              tile_x_max_i, tile_y_max_j, kb0_start, kb0_stop);
-        return;
+        // return;
         kbc += blocks_per_ne00;
         kbc -= kbc % blocks_per_ne00;
 
@@ -3169,11 +3290,11 @@ static __global__ void mul_mat_q(
         __syncthreads();
     }
 
-        if (type == GGML_TYPE_Q4_SA) {
-            // offset_y already contains sample/channel offsets, no column offset needed
-        } else {
-            offset_y += (col_low + jt*mmq_x) * sizeof(block_q8_1_mmq)/sizeof(int);
-        }
+    if ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA)) {
+        // offset_y already contains sample/channel offsets, no column offset needed
+    } else {
+        offset_y += (col_low + jt*mmq_x) * (sizeof(block_q8_1_mmq)/sizeof(int));
+    }
     offset_dst += it*mmq_y;
 
     const int tile_x_max_i = nrows_x  - it*mmq_y - 1;
@@ -3350,10 +3471,10 @@ static size_t mmq_get_nbytes_shared(const int mmq_x, const int mmq_y, const int 
     const int mmq_tile_x_k = mmq_get_mma_tile_x_k(type);
     const size_t nbs_ids = mmq_x*sizeof(int);
     // Q4_SA 格式暂未实现（MMA）相关逻辑，需始终使用 DP4A 对应的分块尺寸
-    const bool use_mma = new_mma_available(cc) && (type != GGML_TYPE_Q4_SA);
+    const bool use_mma = new_mma_available(cc) && (type != GGML_TYPE_Q4_SA) && (type != GGML_TYPE_Q16_SA);
     const size_t nbs_x = use_mma ? mmq_y*mmq_tile_x_k*sizeof(int) : txs.qs*sizeof(int) + txs.dm*sizeof(half2) + txs.sc*sizeof(int);
     // 对于 Q4_SA 格式，应使用 block_q16_SA_mmq
-    const size_t nbs_y = (type == GGML_TYPE_Q4_SA) ? mmq_x*sizeof(block_q16_SA_mmq) : mmq_x*sizeof(block_q8_1_mmq);
+    const size_t nbs_y = ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA)) ? mmq_x*sizeof(block_q16_SA_mmq) : mmq_x*sizeof(block_q8_1_mmq);
     return nbs_ids + GGML_PAD(nbs_y, MMQ_NWARPS*WARP_SIZE*sizeof(int)) + nbs_x;
 }
 
@@ -3555,6 +3676,7 @@ extern DECL_MMQ_CASE(GGML_TYPE_IQ1_S);
 extern DECL_MMQ_CASE(GGML_TYPE_IQ4_NL);
 extern DECL_MMQ_CASE(GGML_TYPE_IQ4_XS);
 extern DECL_MMQ_CASE(GGML_TYPE_Q4_SA);
+extern DECL_MMQ_CASE(GGML_TYPE_Q16_SA);
 
 // -------------------------------------------------------------------------------------------------------------------------
 

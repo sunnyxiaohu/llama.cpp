@@ -3,6 +3,52 @@
 
 #include <vector>
 
+static std::vector<float> tensor_to_float(const ggml_tensor * t) {
+    std::vector<float> tv;
+    tv.reserve(ggml_nelements(t));
+
+    std::vector<uint8_t> buf(ggml_nbytes(t));
+    ggml_backend_tensor_get(t, buf.data(), 0, ggml_nbytes(t));
+
+    const auto * tt = ggml_get_type_traits(t->type);
+    size_t bs = ggml_blck_size(t->type);
+    std::vector<float> vq(ggml_blck_size(t->type));
+    bool quantized = ggml_is_quantized(t->type);
+
+    // access elements by index to avoid gaps in views
+    for (int64_t i3 = 0; i3 < t->ne[3]; i3++) {
+        for (int64_t i2 = 0; i2 < t->ne[2]; i2++) {
+            for (int64_t i1 = 0; i1 < t->ne[1]; i1++) {
+                for (int64_t i0 = 0; i0 < t->ne[0]; i0 += bs) {
+                    size_t i = i3*t->nb[3] + i2*t->nb[2] + i1*t->nb[1] + i0/bs*t->nb[0];
+                    if (t->type == GGML_TYPE_F16) {
+                        tv.push_back(ggml_fp16_to_fp32(*(ggml_fp16_t*)&buf[i]));
+                    } else if (t->type == GGML_TYPE_BF16) {
+                        tv.push_back(ggml_bf16_to_fp32(*(ggml_bf16_t*)&buf[i]));
+                    } else if (t->type == GGML_TYPE_F32) {
+                        tv.push_back(*(float *) &buf[i]);
+                    } else if (t->type == GGML_TYPE_I64) {
+                        tv.push_back((float)*(int64_t *) &buf[i]);
+                    } else if (t->type == GGML_TYPE_I32) {
+                        tv.push_back((float)*(int32_t *) &buf[i]);
+                    } else if (t->type == GGML_TYPE_I16) {
+                        tv.push_back((float)*(int16_t *) &buf[i]);
+                    } else if (t->type == GGML_TYPE_I8) {
+                        tv.push_back((float)*(int8_t *) &buf[i]);
+                    } else if (quantized) {
+                        tt->to_float(&buf[i], vq.data(), bs);
+                        tv.insert(tv.end(), vq.begin(), vq.end());
+                    } else {
+                        GGML_ABORT("fatal error");
+                    }
+                }
+            }
+        }
+    }
+
+    return tv;
+}
+
 static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream) {
     switch (args.type_x) {
         case GGML_TYPE_Q4_0:
@@ -62,6 +108,9 @@ static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, con
         case GGML_TYPE_Q4_SA:
             mul_mat_q_case<GGML_TYPE_Q4_SA>(ctx, args, stream);
             break;
+        case GGML_TYPE_Q16_SA:
+            mul_mat_q_case<GGML_TYPE_Q16_SA>(ctx, args, stream);
+            break;            
         default:
             GGML_ABORT("fatal error");
             break;
@@ -116,7 +165,7 @@ void ggml_cuda_mul_mat_q(
     const bool use_stream_k = GGML_CUDA_CC_IS_NVIDIA(cc) && ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_VOLTA;
 
     if (!ids) {
-        if (dst->type == GGML_TYPE_Q16_SA && src0->type == GGML_TYPE_Q4_SA) {
+        if (dst->type == GGML_TYPE_Q16_SA && ((src0->type == GGML_TYPE_Q4_SA) || (src0->type == GGML_TYPE_Q16_SA))) {
             // 为Q16_SA输出额外申请浮点类型内存
             ggml_cuda_pool_alloc<float> dst_q16_SA(ctx.pool(), ne0 * ne1 * ne2 * ne3);
             dst_d = (float *) dst_q16_SA.get();
@@ -136,7 +185,7 @@ void ggml_cuda_mul_mat_q(
                 const int64_t s12 = src1->nb[2] / ts_src1;
                 const int64_t s13 = src1->nb[3] / ts_src1;
                 
-                const float * custom_qinfo_host = (src0->type == GGML_TYPE_Q4_SA) ? (const float *) src1->op_params : nullptr;
+                const float * custom_qinfo_host = (((src0->type == GGML_TYPE_Q4_SA) || (src0->type == GGML_TYPE_Q16_SA))) ? (const float *) src1->op_params : nullptr;
 
                 if (custom_qinfo_host) {
                     // 分配并拷贝量化参数到设备
@@ -197,7 +246,24 @@ void ggml_cuda_mul_mat_q(
                 ne02, ne12, s02, s12, s2,
                 ne03, ne13, s03, s13, s3,
                 use_stream_k};
+
+            const int64_t m_dim = dst->ne[0];
+            const int64_t n_dim = dst->ne[1];
+            std::vector<float> f1 = tensor_to_float(dst);                
+
             ggml_cuda_mul_mat_q_switch_type(ctx, args, stream);
+
+            std::vector<float> f2 = tensor_to_float(dst);
+
+            // printf("compute dst-1 (%d, %d) to\n", m_dim, n_dim);
+            // for (int i = 0; i < n_dim; i++) {
+            //     for (int j = 0; j < m_dim; j++) {
+            //         printf("%9.6f -> %9.6f ", f1[i*m_dim+j], f2[i*m_dim+j]);
+            //     }
+            //     printf("\n");                     
+            // }
+            // printf("\n");
+
             return;
         }
     }
@@ -358,6 +424,7 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11) {
         case GGML_TYPE_IQ4_XS:
         case GGML_TYPE_IQ4_NL:
         case GGML_TYPE_Q4_SA:
+        case GGML_TYPE_Q16_SA:
             mmq_supported = true;
             break;
         default:
