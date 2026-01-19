@@ -3,6 +3,52 @@
 
 #include <vector>
 
+static std::vector<float> tensor_to_float(const ggml_tensor * t) {
+    std::vector<float> tv;
+    tv.reserve(ggml_nelements(t));
+
+    std::vector<uint8_t> buf(ggml_nbytes(t));
+    ggml_backend_tensor_get(t, buf.data(), 0, ggml_nbytes(t));
+
+    const auto * tt = ggml_get_type_traits(t->type);
+    size_t bs = ggml_blck_size(t->type);
+    std::vector<float> vq(ggml_blck_size(t->type));
+    bool quantized = ggml_is_quantized(t->type);
+
+    // access elements by index to avoid gaps in views
+    for (int64_t i3 = 0; i3 < t->ne[3]; i3++) {
+        for (int64_t i2 = 0; i2 < t->ne[2]; i2++) {
+            for (int64_t i1 = 0; i1 < t->ne[1]; i1++) {
+                for (int64_t i0 = 0; i0 < t->ne[0]; i0 += bs) {
+                    size_t i = i3*t->nb[3] + i2*t->nb[2] + i1*t->nb[1] + i0/bs*t->nb[0];
+                    if (t->type == GGML_TYPE_F16) {
+                        tv.push_back(ggml_fp16_to_fp32(*(ggml_fp16_t*)&buf[i]));
+                    } else if (t->type == GGML_TYPE_BF16) {
+                        tv.push_back(ggml_bf16_to_fp32(*(ggml_bf16_t*)&buf[i]));
+                    } else if (t->type == GGML_TYPE_F32) {
+                        tv.push_back(*(float *) &buf[i]);
+                    } else if (t->type == GGML_TYPE_I64) {
+                        tv.push_back((float)*(int64_t *) &buf[i]);
+                    } else if (t->type == GGML_TYPE_I32) {
+                        tv.push_back((float)*(int32_t *) &buf[i]);
+                    } else if (t->type == GGML_TYPE_I16) {
+                        tv.push_back((float)*(int16_t *) &buf[i]);
+                    } else if (t->type == GGML_TYPE_I8) {
+                        tv.push_back((float)*(int8_t *) &buf[i]);
+                    } else if (quantized) {
+                        tt->to_float(&buf[i], vq.data(), bs);
+                        tv.insert(tv.end(), vq.begin(), vq.end());
+                    } else {
+                        GGML_ABORT("fatal error");
+                    }
+                }
+            }
+        }
+    }
+
+    return tv;
+}
+
 static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream) {
     switch (args.type_x) {
         case GGML_TYPE_Q4_0:
@@ -59,6 +105,12 @@ static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, con
         case GGML_TYPE_IQ4_NL:
             mul_mat_q_case<GGML_TYPE_IQ4_NL>(ctx, args, stream);
             break;
+        case GGML_TYPE_Q4_SA:
+            mul_mat_q_case<GGML_TYPE_Q4_SA>(ctx, args, stream);
+            break;
+        case GGML_TYPE_Q16_SA:
+            mul_mat_q_case<GGML_TYPE_Q16_SA>(ctx, args, stream);
+            break;            
         default:
             GGML_ABORT("fatal error");
             break;
@@ -68,7 +120,7 @@ static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, con
 void ggml_cuda_mul_mat_q(
         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
     GGML_ASSERT(        src1->type == GGML_TYPE_F32);
-    GGML_ASSERT(        dst->type  == GGML_TYPE_F32);
+    // GGML_ASSERT(        dst->type  == GGML_TYPE_F32);
     GGML_ASSERT(!ids || ids->type  == GGML_TYPE_I32); // Optional, used for batched GGML_MUL_MAT_ID.
 
     GGML_TENSOR_BINARY_OP_LOCALS;
@@ -78,11 +130,11 @@ void ggml_cuda_mul_mat_q(
 
     const size_t ts_src0 = ggml_type_size(src0->type);
     const size_t ts_src1 = ggml_type_size(src1->type);
-    const size_t ts_dst  = ggml_type_size(dst->type);
+    const size_t ts_dst  = ggml_type_size(GGML_TYPE_F32);
 
     GGML_ASSERT(        nb00       == ts_src0);
     GGML_ASSERT(        nb10       == ts_src1);
-    GGML_ASSERT(        nb0        == ts_dst);
+    // GGML_ASSERT(        nb0        == ts_dst);
     GGML_ASSERT(!ids || ids->nb[0] == ggml_type_size(ids->type));
 
     const char  * src0_d = (const char  *) src0->data;
@@ -103,39 +155,117 @@ void ggml_cuda_mul_mat_q(
     const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
 
     const int64_t s01 = src0->nb[1] / ts_src0;
-    const int64_t s1  =  dst->nb[1] / ts_dst;
+    // 对于 Q16_SA 输出，我们使用临时 F32 buffer，stride 应该是 ne0 而不是基于 Q16_SA nb 计算
+    const int64_t s1  = (dst->type == GGML_TYPE_Q16_SA) ? ne0 : (dst->nb[1] / ts_dst);
     const int64_t s02 = src0->nb[2] / ts_src0;
-    const int64_t s2  =  dst->nb[2] / ts_dst;
+    const int64_t s2  = (dst->type == GGML_TYPE_Q16_SA) ? (ne0 * ne1) : (dst->nb[2] / ts_dst);
     const int64_t s03 = src0->nb[3] / ts_src0;
-    const int64_t s3  =  dst->nb[3] / ts_dst;
+    const int64_t s3  = (dst->type == GGML_TYPE_Q16_SA) ? (ne0 * ne1 * ne2) : (dst->nb[3] / ts_dst);
 
     const bool use_stream_k = GGML_CUDA_CC_IS_NVIDIA(cc) && ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_VOLTA;
 
     if (!ids) {
-        const size_t nbytes_src1_q8_1 = ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1 +
-            get_mmq_x_max_host(cc)*sizeof(block_q8_1_mmq);
-        ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool(), nbytes_src1_q8_1);
+        if (dst->type == GGML_TYPE_Q16_SA && ((src0->type == GGML_TYPE_Q4_SA) || (src0->type == GGML_TYPE_Q16_SA))) {
+            // 为Q16_SA输出额外申请浮点类型内存
+            ggml_cuda_pool_alloc<float> dst_q16_SA(ctx.pool(), ne0 * ne1 * ne2 * ne3);
+            dst_d = (float *) dst_q16_SA.get();
+            const size_t nbytes_src1_q16_SA = ne13*ne12 * ne11*ne10_padded * sizeof(block_q16_SA)/QK16_SA +
+                get_mmq_x_max_host(cc)*sizeof(block_q16_SA_mmq);
+            ggml_cuda_pool_alloc<char> src1_q16_SA(ctx.pool(), nbytes_src1_q16_SA);
+            
+            ggml_cuda_pool_alloc<float> custom_qinfo_dev(ctx.pool());
+            float * custom_qinfo_ptr = nullptr;
+            
+            if (src1->type == GGML_TYPE_Q16_SA) {
+                // If src1 is already Q16_SA, we can use it directly
+                // Just copy it to our format
+                // Implementation would depend on exact data layout requirements
+            } else {
+                const int64_t s11 = src1->nb[1] / ts_src1;
+                const int64_t s12 = src1->nb[2] / ts_src1;
+                const int64_t s13 = src1->nb[3] / ts_src1;
+                
+                const float * custom_qinfo_host = (((src0->type == GGML_TYPE_Q4_SA) || (src0->type == GGML_TYPE_Q16_SA))) ? (const float *) src1->op_params : nullptr;
 
-        {
-            const int64_t s11 = src1->nb[1] / ts_src1;
-            const int64_t s12 = src1->nb[2] / ts_src1;
-            const int64_t s13 = src1->nb[3] / ts_src1;
-            quantize_mmq_q8_1_cuda(src1_d, nullptr, src1_q8_1.get(), src0->type,
-                ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, stream);
-            CUDA_CHECK(cudaGetLastError());
+                if (custom_qinfo_host) {
+                    // 分配并拷贝量化参数到设备
+                    custom_qinfo_ptr = custom_qinfo_dev.alloc(2);
+                    CUDA_CHECK(cudaMemcpyAsync(custom_qinfo_ptr, custom_qinfo_host, 2*sizeof(float),
+                                               cudaMemcpyHostToDevice, stream));
+                }
+                
+                quantize_mmq_q16_SA_cuda(src1_d, nullptr, src1_q16_SA.get(), src0->type,
+                    ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, custom_qinfo_ptr, stream);
+                CUDA_CHECK(cudaGetLastError());
+            }
+
+            // const int64_t s12 = ne11*ne10_padded * sizeof(block_q16_SA)/(QK16_SA*sizeof(int));
+            // src1 已通过 quantize_mmq_q16_SA 函数量化为 block_q16_SA_mmq 格式，其数据排布规则为：
+            //   y[ 核块索引 ][ 列索引 ]，其中一个核块（kblock）包含 4*QK16_SA = 128 个元素
+            // 因此，通道/样本间的步长计算必须以 int 类型为单位（因入参 args.y 的类型为 int*），
+            // 计算时需采用 block_q16_SA_mmq 的尺寸与核块数量（ne10_padded / 128），而非 block_q16_SA 的相关参数。
+            const int64_t block_size_ints_q16_mmq = sizeof(block_q16_SA_mmq) / sizeof(int);
+            const int64_t kblocks_q16_mmq = ne10_padded / (4*QK16_SA); // 128-element blocks
+            const int64_t s12 = ne11 * kblocks_q16_mmq * block_size_ints_q16_mmq; // stride_channel_y (ints)
+            const int64_t s13 = ne12 * s12;                                       // stride_sample_y  (ints)
+
+            const mmq_args args = {
+                src0_d, src0->type, (const int *) src1_q16_SA.ptr, nullptr, nullptr, dst_d,
+                ne00, ne01, ne1, s01, ne11, s1,
+                ne02, ne12, s02, s12, s2,
+                ne03, ne13, s03, s13, s3,
+                use_stream_k};
+            ggml_cuda_mul_mat_q_switch_type(ctx, args, stream);
+
+            // 计算完成后，将浮点结果量化为Q16_SA格式
+            // 使用dst->data中已有的量化参数
+            dequantize_and_quantize_f32_to_q16_sa_cuda(dst_d, (block_q16_SA *)dst->data,
+                                                       ne0*ne1*ne2*ne3, stream);
+
+            return;
+        } else {
+            const size_t nbytes_src1_q8_1 = ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1 +
+                get_mmq_x_max_host(cc)*sizeof(block_q8_1_mmq);
+            ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool(), nbytes_src1_q8_1);
+
+            {
+                const int64_t s11 = src1->nb[1] / ts_src1;
+                const int64_t s12 = src1->nb[2] / ts_src1;
+                const int64_t s13 = src1->nb[3] / ts_src1;
+                quantize_mmq_q8_1_cuda(src1_d, nullptr, src1_q8_1.get(), src0->type,
+                    ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, stream);
+                CUDA_CHECK(cudaGetLastError());
+            }
+
+            const int64_t s12 = ne11*ne10_padded * sizeof(block_q8_1)/(QK8_1*sizeof(int));
+            const int64_t s13 = ne12*s12;
+
+            const mmq_args args = {
+                src0_d, src0->type, (const int *) src1_q8_1.ptr, nullptr, nullptr, dst_d,
+                ne00, ne01, ne1, s01, ne11, s1,
+                ne02, ne12, s02, s12, s2,
+                ne03, ne13, s03, s13, s3,
+                use_stream_k};
+
+            const int64_t m_dim = dst->ne[0];
+            const int64_t n_dim = dst->ne[1];
+            std::vector<float> f1 = tensor_to_float(dst);                
+
+            ggml_cuda_mul_mat_q_switch_type(ctx, args, stream);
+
+            std::vector<float> f2 = tensor_to_float(dst);
+
+            // printf("compute dst-1 (%d, %d) to\n", m_dim, n_dim);
+            // for (int i = 0; i < n_dim; i++) {
+            //     for (int j = 0; j < m_dim; j++) {
+            //         printf("%9.6f -> %9.6f ", f1[i*m_dim+j], f2[i*m_dim+j]);
+            //     }
+            //     printf("\n");                     
+            // }
+            // printf("\n");
+
+            return;
         }
-
-        const int64_t s12 = ne11*ne10_padded * sizeof(block_q8_1)/(QK8_1*sizeof(int));
-        const int64_t s13 = ne12*s12;
-
-        const mmq_args args = {
-            src0_d, src0->type, (const int *) src1_q8_1.ptr, nullptr, nullptr, dst_d,
-            ne00, ne01, ne1, s01, ne11, s1,
-            ne02, ne12, s02, s12, s2,
-            ne03, ne13, s03, s13, s3,
-            use_stream_k};
-        ggml_cuda_mul_mat_q_switch_type(ctx, args, stream);
-        return;
     }
 
     GGML_ASSERT(ne13 == 1);
@@ -293,6 +423,8 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11) {
         case GGML_TYPE_IQ1_S:
         case GGML_TYPE_IQ4_XS:
         case GGML_TYPE_IQ4_NL:
+        case GGML_TYPE_Q4_SA:
+        case GGML_TYPE_Q16_SA:
             mmq_supported = true;
             break;
         default:
@@ -322,3 +454,4 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11) {
 
     return (!GGML_CUDA_CC_IS_RDNA4(cc) && !GGML_CUDA_CC_IS_RDNA3(cc) && !GGML_CUDA_CC_IS_CDNA(cc)) || ne11 < MMQ_DP4A_MAX_BATCH_SIZE;
 }
+

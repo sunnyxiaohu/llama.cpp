@@ -61,6 +61,52 @@
 #include <string>
 #include <vector>
 
+static std::vector<float> tensor_to_float(const ggml_tensor * t) {
+    std::vector<float> tv;
+    tv.reserve(ggml_nelements(t));
+
+    std::vector<uint8_t> buf(ggml_nbytes(t));
+    ggml_backend_tensor_get(t, buf.data(), 0, ggml_nbytes(t));
+
+    const auto * tt = ggml_get_type_traits(t->type);
+    size_t bs = ggml_blck_size(t->type);
+    std::vector<float> vq(ggml_blck_size(t->type));
+    bool quantized = ggml_is_quantized(t->type);
+
+    // access elements by index to avoid gaps in views
+    for (int64_t i3 = 0; i3 < t->ne[3]; i3++) {
+        for (int64_t i2 = 0; i2 < t->ne[2]; i2++) {
+            for (int64_t i1 = 0; i1 < t->ne[1]; i1++) {
+                for (int64_t i0 = 0; i0 < t->ne[0]; i0 += bs) {
+                    size_t i = i3*t->nb[3] + i2*t->nb[2] + i1*t->nb[1] + i0/bs*t->nb[0];
+                    if (t->type == GGML_TYPE_F16) {
+                        tv.push_back(ggml_fp16_to_fp32(*(ggml_fp16_t*)&buf[i]));
+                    } else if (t->type == GGML_TYPE_BF16) {
+                        tv.push_back(ggml_bf16_to_fp32(*(ggml_bf16_t*)&buf[i]));
+                    } else if (t->type == GGML_TYPE_F32) {
+                        tv.push_back(*(float *) &buf[i]);
+                    } else if (t->type == GGML_TYPE_I64) {
+                        tv.push_back((float)*(int64_t *) &buf[i]);
+                    } else if (t->type == GGML_TYPE_I32) {
+                        tv.push_back((float)*(int32_t *) &buf[i]);
+                    } else if (t->type == GGML_TYPE_I16) {
+                        tv.push_back((float)*(int16_t *) &buf[i]);
+                    } else if (t->type == GGML_TYPE_I8) {
+                        tv.push_back((float)*(int8_t *) &buf[i]);
+                    } else if (quantized) {
+                        tt->to_float(&buf[i], vq.data(), bs);
+                        tv.insert(tv.end(), vq.begin(), vq.end());
+                    } else {
+                        GGML_ABORT("fatal error");
+                    }
+                }
+            }
+        }
+    }
+
+    return tv;
+}
+
 static_assert(sizeof(half) == sizeof(ggml_fp16_t), "wrong fp16 size");
 
 [[noreturn]]
@@ -1920,13 +1966,13 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         && ggml_nbytes(src0) != ggml_backend_buffer_get_alloc_size(src0->buffer, src0) && src0->view_src;
 
     bool use_mul_mat_vec   = (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16)
-        && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32
+        && src1->type == GGML_TYPE_F32
         && src0->ne[0] % 2 == 0 && src1->ne[1] == 1;
     bool use_mul_mat_vec_q = ggml_is_quantized(src0->type) && !bad_padding_clear
-        && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32
+        && src1->type == GGML_TYPE_F32
         && src1->ne[1] <= MMVQ_MAX_BATCH_SIZE;
     bool use_mul_mat_q     = ggml_is_quantized(src0->type) && !bad_padding_clear
-        && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32;
+        && src1->type == GGML_TYPE_F32;
 
     bool any_gpus_with_slow_fp16   = false;
     bool any_gpus_without_fp16_mma = false;
@@ -1952,13 +1998,45 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         any_gpus_without_fp16_mma = any_gpus_without_fp16_mma || !fp16_mma_hardware_available(cc);
     }
 
-    // debug helpers
+    // Check if stream is capturing (CUDA graph capture mode)
+    // In capture mode, we cannot use cudaStreamSynchronize or read from device memory
+    cudaStreamCaptureStatus capture_status = cudaStreamCaptureStatusNone;
+    cudaError_t err = cudaStreamIsCapturing(ctx.stream(), &capture_status);
+    // If query fails, assume not capturing to be safe
+    const bool is_capturing = (err == cudaSuccess && capture_status != cudaStreamCaptureStatusNone);
+
+    // debug helpers (only when not capturing)
     //printf("src0: %8d %8d %8d %8d\n", src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3]);
     //printf("      %8d %8d %8d %8d\n", src0->nb[0], src0->nb[1], src0->nb[2], src0->nb[3]);
     //printf("src1: %8d %8d %8d %8d\n", src1->ne[0], src1->ne[1], src1->ne[2], src1->ne[3]);
     //printf("      %8d %8d %8d %8d\n", src1->nb[0], src1->nb[1], src1->nb[2], src1->nb[3]);
     //printf("src0 is contiguous %d, transposed %d, type = %s, name = %s\n", ggml_is_contiguous(src0), ggml_is_transposed(src0), ggml_type_name(src0->type), src0->name);
     //printf("src1 is contiguous %d, transposed %d, type = %s, name = %s\n", ggml_is_contiguous(src1), ggml_is_transposed(src1), ggml_type_name(src1->type), src1->name);
+    std::vector<float> f1, f2, f3, f4;
+    const int64_t k_dim = src0->ne[0];
+    const int64_t m_dim = src0->ne[1];
+    if (!is_capturing) {
+        f1 = tensor_to_float(src0);
+        f2 = tensor_to_float(src1);
+        // printf("init src0 (%d, %d) to\n", m_dim, k_dim);
+        // for (int i = 0; i < m_dim; i++) {
+        //     for (int j = 0; j < k_dim; j++) {
+        //         printf("%9.6f ", f1[i*k_dim+j]);
+        //     }
+        //     printf("\n");                     
+        // }
+        // printf("\n");                
+        // const int64_t n_dim = src1->ne[1];
+        // printf("init src1 (%d, %d) to\n", k_dim, n_dim);
+        // for (int i = 0; i < n_dim; i++) {
+        //     for (int j = 0; j < k_dim; j++) {
+        //         printf("%9.6f ", f2[i*k_dim+j]);
+        //     }
+        //     printf("\n");
+        // }
+        // printf("\n");
+        f3 = tensor_to_float(dst);
+    }
 
     if (!split && use_mul_mat_vec && (src0->ne[1] <= MMV_MAX_ROWS || any_gpus_without_fp16_mma)) {
         // the custom F16 vector kernel can be used over batched cuBLAS GEMM
@@ -1980,6 +2058,21 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         ggml_cuda_op_mul_mat(ctx, src0, src1, dst, ggml_cuda_op_mul_mat_q, quantize_mmq_q8_1_cuda);
     } else {
         ggml_cuda_op_mul_mat(ctx, src0, src1, dst, ggml_cuda_op_mul_mat_cublas, nullptr);
+    }
+    
+    // Only synchronize and read results when not capturing (debug code)
+    if (!is_capturing) {
+        CUDA_CHECK(cudaStreamSynchronize(ctx.stream()));
+        f4 = tensor_to_float(dst);
+
+        // printf("compute dst (%d, %d) to\n", m_dim, n_dim);
+        // for (int i = 0; i < n_dim; i++) {
+        //     for (int j = 0; j < m_dim; j++) {
+        //         printf("%9.6f -> %9.6f ", f3[i*m_dim+j], f4[i*m_dim+j]);
+        //     }
+        //     printf("\n");
+        // }
+        // printf("\n");
     }
 }
 
@@ -2669,6 +2762,32 @@ static void evaluate_and_capture_cuda_graph(ggml_backend_cuda_context * cuda_ctx
                     }
                 }
 #endif
+                struct ggml_quant_info * qinfo = &cgraph->act_quant_info[i];
+                if (node->type == GGML_TYPE_Q16_SA && qinfo->name[0] != '\0') {
+                    GGML_ASSERT(node->op == GGML_OP_MUL_MAT);
+                    const int qk = QK16_SA;
+                    const int64_t n = ggml_nelements(node);
+                    const int nb = n / qk;
+                    assert(n % qk == 0);
+
+                    // set output quant info
+                    // 注意：使用 uint16_t 而不是 ggml_half，因为在 .cu 文件中
+                    // ggml_half = half (浮点类型)，会导致整数到浮点的隐式转换
+                    for (int i = 0; i < nb; i++) {
+                        uint16_t scale = GGML_FP32_TO_FP16(qinfo->scale);
+                        cudaError_t err = cudaMemcpy((char*)node->data + i * sizeof(block_q16_SA), &scale,
+                                        sizeof(uint16_t), cudaMemcpyHostToDevice);
+                        err = cudaMemcpy((char*)node->data + i * sizeof(block_q16_SA) + sizeof(uint16_t), 
+                                        &qinfo->zero_point, sizeof(int16_t), cudaMemcpyHostToDevice);
+                        if (err != cudaSuccess) {
+                            GGML_LOG_ERROR("CUDA error writing to dst[%d]: %s\n", i, cudaGetErrorString(err));
+                        }
+                    }
+                    if (node->op == GGML_OP_MUL_MAT) {
+                        float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
+                        ggml_set_op_params(node->src[1], input_qinfos, sizeof(input_qinfos));
+                    }
+                }
 
                 bool ok = ggml_cuda_compute_forward(*cuda_ctx, node);
                 if (!ok) {
@@ -3047,6 +3166,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     case GGML_TYPE_IQ4_NL:
                     case GGML_TYPE_IQ4_XS:
                     case GGML_TYPE_BF16:
+                    case GGML_TYPE_Q4_SA:
+                    case GGML_TYPE_Q16_SA:
 #ifdef GGML_USE_MUSA
                         if (a->type == GGML_TYPE_Q3_K) {
                             return false;
@@ -3199,8 +3320,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
         case GGML_OP_CONT:
             return op->src[0]->type != GGML_TYPE_BF16;
         case GGML_OP_DIAG_MASK_INF:
-        case GGML_OP_SOFT_MAX:
             return true;
+        // case GGML_OP_SOFT_MAX:
+        //     return true;
+        case GGML_OP_SOFT_MAX:
+            return false;  // 暂时禁用 CUDA softmax，使用 CPU 版本
         case GGML_OP_SOFT_MAX_BACK: {
             float max_bias = 0.0f;
             memcpy(&max_bias, (const float *) op->op_params + 1, sizeof(float));

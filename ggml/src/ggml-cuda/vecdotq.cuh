@@ -43,6 +43,109 @@ template <int vdr> static __device__ __forceinline__ float vec_dot_q4_0_q8_1_imp
     return d4 * (sumi * ds8f.x - (8*vdr/QI4_0) * ds8f.y);
 }
 
+#define VDR_Q4_SA_Q16_SA_MMVQ 2
+#define VDR_Q4_SA_Q16_SA_MMQ  4  // 每次处理 4 个 v[i] (32 个 4-bit 值) 配对 16 个 u[] (32 个 int16_t)
+
+// q4_SA 与 q16_SA 的向量点积实现
+template <int vdr> static __device__ __forceinline__ float vec_dot_q4_SA_q16_SA_impl(
+    const int * __restrict__ v, const int * __restrict__ u,
+    const float d4, const float d16, const int16_t & zp16) {
+
+    int sumi = 0;
+    int sumq4 = 0;
+
+    // v[] 和 u[] 都是交错布局（匹配 Q4_SA 的存储方式）：
+    // v[i] 包含 8 个交错的 q4 值，对应元素索引 4*i, 4*i+16, 4*i+1, 4*i+17, ...
+    // u[4*i+j] 包含 2 个交错的 q16 值，排列方式与 v[] 匹配
+    //
+    // vdr=4 时：
+    // v[0..3] = 4 个 int，共 32 个 q4 元素
+    // u[0..15] = 16 个 int，共 32 个 q16 元素
+
+#pragma unroll
+    for (int i = 0; i < vdr; ++i) {
+        // v[i] 包含 8 个交错的 q4 值
+        const int q4_0 = ((v[i] >>  0) & 0xF) - 8;
+        const int q4_1 = ((v[i] >>  4) & 0xF) - 8;
+        const int q4_2 = ((v[i] >>  8) & 0xF) - 8;
+        const int q4_3 = ((v[i] >> 12) & 0xF) - 8;
+        const int q4_4 = ((v[i] >> 16) & 0xF) - 8;
+        const int q4_5 = ((v[i] >> 20) & 0xF) - 8;
+        const int q4_6 = ((v[i] >> 24) & 0xF) - 8;
+        const int q4_7 = ((v[i] >> 28) & 0xF) - 8;
+
+        // u[4*i+j] 包含 2 个交错的 q16 值（与 v[i] 的布局匹配）
+        const int16_t q16_0 = (int16_t)(u[4*i+0] & 0xFFFF);
+        const int16_t q16_1 = (int16_t)(u[4*i+0] >> 16);
+        const int16_t q16_2 = (int16_t)(u[4*i+1] & 0xFFFF);
+        const int16_t q16_3 = (int16_t)(u[4*i+1] >> 16);
+        const int16_t q16_4 = (int16_t)(u[4*i+2] & 0xFFFF);
+        const int16_t q16_5 = (int16_t)(u[4*i+2] >> 16);
+        const int16_t q16_6 = (int16_t)(u[4*i+3] & 0xFFFF);
+        const int16_t q16_7 = (int16_t)(u[4*i+3] >> 16);
+
+        // 点积
+        sumi += q4_0 * q16_0 + q4_1 * q16_1 + q4_2 * q16_2 + q4_3 * q16_3;
+        sumi += q4_4 * q16_4 + q4_5 * q16_5 + q4_6 * q16_6 + q4_7 * q16_7;
+
+        // 累加 q4 值用于零点调整
+        sumq4 += q4_0 + q4_1 + q4_2 + q4_3 + q4_4 + q4_5 + q4_6 + q4_7;
+    }
+
+    // Q4_SA: x = d4 * (q4 - 8)
+    // Q16_SA: x = d16 * (q16 - zp16)
+    // 点积 = d4 * d16 * (sum(q4*q16) - zp16 * sum(q4))
+    return d4 * d16 * (sumi - zp16 * sumq4);
+}
+
+#define VDR_Q16_SA_Q16_SA_MMVQ 2
+#define VDR_Q16_SA_Q16_SA_MMQ 4  // 每次处理 16 个 v[i] (32 个 int16_t 值) 配对 16 个 u[] (32 个 int16_t)
+
+// q16_SA 与 q16_SA 的向量点积实现
+template <int vdr> static __device__ __forceinline__ float vec_dot_q16_SA_q16_SA_impl(
+    const int * __restrict__ v, const int * __restrict__ u,
+    const float d16_0, const float d16, const int16_t & zp16_0, const int16_t & zp16) {
+
+    int64_t sumi = 0;
+    int64_t sumq16_0 = 0;
+    int64_t sumq16 = 0;
+
+    // v[] 和 u[] 都是连续布局（匹配 Q16_SA 的存储方式）：
+    // v[i] 包含 2 个连续的 q16 值，和 u[i] 匹配
+    // u[4*i+j] 包含 2 个连续的 q16 值，排列方式与 v[] 匹配
+    //
+    // vdr=4 时：
+    // v[0..15] = 4 个 int，共 8 个 q16 元素
+    // u[0..15] = 4 个 int，共 8 个 q16 元素
+
+#pragma unroll
+    for (int i = 0; i < vdr; ++i) {
+        // v[i] 包含 2 个连续的 q16 值
+        const int16_t q16_0_0 = (int16_t)(v[i] & 0xFFFF);
+        const int16_t q16_0_1 = (int16_t)(v[i] >> 16);
+
+        // u[i] 包含 2 个连续的 q16 值
+        const int16_t q16_1_0 = (int16_t)(u[i] & 0xFFFF);
+        const int16_t q16_1_1 = (int16_t)(u[i] >> 16);
+
+        // 点积
+        sumi += q16_0_0 * q16_1_0 + q16_0_1 * q16_1_1;
+
+        // 累加 q16 值用于零点调整
+        sumq16_0 += q16_0_0 + q16_0_1;
+        sumq16 += q16_1_0 + q16_1_1;
+    }
+
+    // Q16_SA: x = d16_0 * (q16_0 - zp16_0)
+    // Q16_SA: x = d16 * (q16 - zp16)
+    // 点积 = sum(x0 * x1) = sum(d16_0 * (q16_0 - zp16_0) * d16 * (q16 - zp16))
+    //      = d16_0 * d16 * sum((q16_0 - zp16_0) * (q16 - zp16))
+    //      = d16_0 * d16 * (sum(q16_0*q16) - zp16*sum(q16_0) - zp16_0*sum(q16) + zp16*zp16_0*count)
+    // 其中 count = 2*vdr（每个 int 包含 2 个 int16_t，循环 vdr 次）
+    const int count = 2 * vdr;
+    return d16_0 * d16 * (sumi - zp16 * sumq16_0 - zp16_0 * sumq16 + zp16 * zp16_0 * count);
+}
+
 #define VDR_Q4_1_Q8_1_MMVQ 2
 #define VDR_Q4_1_Q8_1_MMQ  4
 
@@ -544,6 +647,66 @@ static __device__ __forceinline__ float vec_dot_q4_0_q8_1(
     return vec_dot_q4_0_q8_1_impl<VDR_Q4_0_Q8_1_MMVQ>(v, u, bq4_0->d, bq8_1->ds);
 }
 
+static __device__ __forceinline__ float vec_dot_q4_SA_q16_SA(
+    const void * __restrict__ vbq, const block_q16_SA * __restrict__ bq16_SA, const int & kbx, const int & iqs) {
+
+    const block_q4_SA * bq4_SA = (const block_q4_SA *) vbq + kbx;
+
+    int v[VDR_Q4_SA_Q16_SA_MMVQ];
+    int u[4*VDR_Q4_SA_Q16_SA_MMVQ];  // impl expects u[4*i+j], so need 4*vdr elements
+
+    // Q4_SA is stored interleaved: qs[j] has element j in low 4 bits, element j+16 in high 4 bits
+    // So v[i] layout: bit 0-3=A[4*i], bit 4-7=A[4*i+16], bit 8-11=A[4*i+1], bit 12-15=A[4*i+17], ...
+    // impl expects u[4*i+j] = {B[4*i+j], B[4*i+j+16]} (low 16 bits = first half, high 16 bits = second half)
+    // But Q16_SA is stored linearly, so we need to read and interleave
+
+#pragma unroll
+    for (int i = 0; i < VDR_Q4_SA_Q16_SA_MMVQ; ++i) {
+        v[i] = get_int_b2(bq4_SA->qs, iqs + i);
+        
+        // kb is the base element offset within the block for this iteration
+        // iqs can be 0 or 2 (each covers 16 elements), i covers 8 elements per iteration
+        const int kb = 4 * (iqs + i);  // base element index: 0,4 or 8,12
+        
+        // Read linear q16 values and interleave to match q4 layout
+        // Need elements: kb+0, kb+16, kb+1, kb+17, kb+2, kb+18, kb+3, kb+19
+        // get_int_b4(qs, j) returns qs[2*j] and qs[2*j+1]
+        const int y0 = get_int_b4(bq16_SA->qs, kb/2);      // {qs[kb], qs[kb+1]}
+        const int y1 = get_int_b4(bq16_SA->qs, kb/2 + 1);  // {qs[kb+2], qs[kb+3]}
+        const int y8 = get_int_b4(bq16_SA->qs, kb/2 + 8);  // {qs[kb+16], qs[kb+17]}
+        const int y9 = get_int_b4(bq16_SA->qs, kb/2 + 9);  // {qs[kb+18], qs[kb+19]}
+        
+        // Interleave: u[4*i+j] = {B[kb+j], B[kb+j+16]}
+        const uint32_t y0u = (uint32_t) y0;
+        const uint32_t y1u = (uint32_t) y1;
+        const uint32_t y8u = (uint32_t) y8;
+        const uint32_t y9u = (uint32_t) y9;
+
+        u[4*i+0] = (int)((y0u & 0xFFFFu) | ((y8u & 0xFFFFu) << 16));                 // {B[kb+0], B[kb+16]}
+        u[4*i+1] = (int)(((y0u >> 16) & 0xFFFFu) | (((y8u >> 16) & 0xFFFFu) << 16)); // {B[kb+1], B[kb+17]}
+        u[4*i+2] = (int)((y1u & 0xFFFFu) | ((y9u & 0xFFFFu) << 16));                 // {B[kb+2], B[kb+18]}
+        u[4*i+3] = (int)(((y1u >> 16) & 0xFFFFu) | (((y9u >> 16) & 0xFFFFu) << 16)); // {B[kb+3], B[kb+19]}
+    }
+
+    return vec_dot_q4_SA_q16_SA_impl<VDR_Q4_SA_Q16_SA_MMVQ>(v, u, __half2float(bq4_SA->scale), __half2float(bq16_SA->scale), bq16_SA->zero_point);
+}
+
+static __device__ __forceinline__ float vec_dot_q16_SA_q16_SA(
+    const void * __restrict__ vbq, const block_q16_SA * __restrict__ bq16_SA, const int & kbx, const int & iqs) {
+
+    const block_q16_SA * bq16_0_SA = (const block_q16_SA *) vbq + kbx;
+
+    int v[VDR_Q16_SA_Q16_SA_MMVQ];
+    int u[VDR_Q16_SA_Q16_SA_MMVQ];  //
+
+#pragma unroll
+    for (int i = 0; i < VDR_Q16_SA_Q16_SA_MMVQ; ++i) {
+        v[i] = get_int_b2(bq16_0_SA->qs, iqs + i);
+        u[i] = get_int_b2(bq16_SA->qs, iqs + i);
+    }
+
+    return vec_dot_q16_SA_q16_SA_impl<VDR_Q16_SA_Q16_SA_MMVQ>(v, u, __half2float(bq16_0_SA->scale), __half2float(bq16_SA->scale), bq16_0_SA->zero_point, bq16_SA->zero_point);
+}
 
 static __device__ __forceinline__ float vec_dot_q4_1_q8_1(
     const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {

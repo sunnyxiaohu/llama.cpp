@@ -98,6 +98,9 @@ typedef sycl::half2 ggml_half2;
 #define QI4_0 (QK4_0 / (4 * QR4_0))
 #define QR4_0 2
 
+#define QI4_SA (QK4_SA / (4 * QR4_SA))
+#define QR4_SA 2
+
 #define QI4_1 (QK4_1 / (4 * QR4_1))
 #define QR4_1 2
 
@@ -157,6 +160,10 @@ typedef sycl::half2 ggml_half2;
 
 #define QI3_S (QK_K / (4*QR3_S))
 #define QR3_S 4
+
+#define QI16_SA (QK16_SA / 2)
+// #define QI16_SA (QK16_SA / (4 * QR16_SA))
+#define QR16_SA 0.5
 
 #endif // GGML_COMMON_DECL_CUDA || GGML_COMMON_DECL_HIP
 

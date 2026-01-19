@@ -50,6 +50,8 @@ static constexpr __device__ int get_vdr_mmvq(ggml_type type) {
         case GGML_TYPE_IQ3_S:   return VDR_IQ3_S_Q8_1_MMVQ;
         case GGML_TYPE_IQ4_NL:  return VDR_IQ4_NL_Q8_1_MMVQ;
         case GGML_TYPE_IQ4_XS:  return VDR_IQ4_XS_Q8_1_MMVQ;
+        case GGML_TYPE_Q4_SA:   return VDR_Q4_SA_Q16_SA_MMVQ;
+        case GGML_TYPE_Q16_SA:  return VDR_Q16_SA_Q16_SA_MMVQ;
         default:                return 1;
     }
 }
@@ -151,7 +153,7 @@ static __global__ void mul_mat_vec_q(
     constexpr int rows_per_cuda_block = calc_rows_per_block(ncols_dst, table_id);
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
 
-    constexpr vec_dot_q_cuda_t vec_dot_q_cuda = get_vec_dot_q_cuda(type);
+    constexpr vec_dot_q_cuda_t vec_dot_q_cuda = (type != GGML_TYPE_Q4_SA && type != GGML_TYPE_Q16_SA) ? get_vec_dot_q_cuda(type) : nullptr;
 
     const     int tid = warp_size*threadIdx.y + threadIdx.x;
     const     int row0 = rows_per_cuda_block*blockIdx.x;
@@ -169,21 +171,58 @@ static __global__ void mul_mat_vec_q(
     // partial sum for each thread
     float tmp[ncols_dst][rows_per_cuda_block] = {{0.0f}};
 
-    const block_q8_1 * y = ((const block_q8_1 *) vy) + sample_y*stride_sample_y + channel_y*stride_channel_y;
     const int kbx_offset = sample_x*stride_sample_x + channel_x*stride_channel_x + row0*stride_row_x;
 
-    for (int kbx = tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
-        const int kby = kbx * (qk/QK8_1); // y block index that aligns with kbx
+    if constexpr (type == GGML_TYPE_Q4_SA) {
+        const block_q16_SA * y = ((const block_q16_SA *) vy) + sample_y*stride_sample_y + channel_y*stride_channel_y;
 
-        // x block quant index when casting the quants to int
-        const int kqs = vdr * (tid % (qi/vdr));
+        for (int kbx = tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
+            const int kby = kbx;
+
+            const int kqs = vdr * (tid % (qi/vdr));
 
 #pragma unroll
-        for (int j = 0; j < ncols_dst; ++j) {
+            for (int j = 0; j < ncols_dst; ++j) {
 #pragma unroll
-            for (int i = 0; i < rows_per_cuda_block; ++i) {
-                tmp[j][i] += vec_dot_q_cuda(
-                    vx, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
+                for (int i = 0; i < rows_per_cuda_block; ++i) {
+                    tmp[j][i] += vec_dot_q4_SA_q16_SA(
+                        vx, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
+                }
+            }
+        }
+    } else if constexpr (type == GGML_TYPE_Q16_SA) {
+        const block_q16_SA * y = ((const block_q16_SA *) vy) + sample_y*stride_sample_y + channel_y*stride_channel_y;
+
+        for (int kbx = tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
+            const int kby = kbx;
+
+            const int kqs = vdr * (tid % (qi/vdr));
+
+#pragma unroll
+            for (int j = 0; j < ncols_dst; ++j) {
+#pragma unroll
+                for (int i = 0; i < rows_per_cuda_block; ++i) {
+                    tmp[j][i] += vec_dot_q16_SA_q16_SA(
+                        vx, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
+                }
+            }
+        }
+    } else {
+        const block_q8_1 * y = ((const block_q8_1 *) vy) + sample_y*stride_sample_y + channel_y*stride_channel_y;
+
+        for (int kbx = tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
+            const int kby = kbx * (qk/QK8_1); // y block index that aligns with kbx
+
+            // x block quant index when casting the quants to int
+            const int kqs = vdr * (tid % (qi/vdr));
+
+#pragma unroll
+            for (int j = 0; j < ncols_dst; ++j) {
+#pragma unroll
+                for (int i = 0; i < rows_per_cuda_block; ++i) {
+                    tmp[j][i] += vec_dot_q_cuda(
+                        vx, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
+                }
             }
         }
     }
@@ -482,6 +521,20 @@ static void mul_mat_vec_q_switch_type(
                  nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst,
                  stream);
             break;
+        case GGML_TYPE_Q4_SA:
+            mul_mat_vec_q_switch_ncols_dst<GGML_TYPE_Q4_SA>
+                (vx, vy, ids, dst, ncols_x, nrows_x, ncols_dst, stride_row_x, stride_col_y, stride_col_dst,
+                 nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
+                 nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst,
+                 stream);
+            break;
+        case GGML_TYPE_Q16_SA:
+            mul_mat_vec_q_switch_ncols_dst<GGML_TYPE_Q16_SA>
+                (vx, vy, ids, dst, ncols_x, nrows_x, ncols_dst, stride_row_x, stride_col_y, stride_col_dst,
+                 nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
+                 nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst,
+                 stream);
+            break;
         default:
             GGML_ABORT("fatal error");
             break;
@@ -491,7 +544,7 @@ static void mul_mat_vec_q_switch_type(
 void ggml_cuda_mul_mat_vec_q(
         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
     GGML_ASSERT(        src1->type == GGML_TYPE_F32);
-    GGML_ASSERT(        dst->type  == GGML_TYPE_F32);
+    // GGML_ASSERT(        dst->type  == GGML_TYPE_F32);
     GGML_ASSERT(!ids || ids->type  == GGML_TYPE_I32); // Optional, used for batched GGML_MUL_MAT_ID.
 
     GGML_TENSOR_BINARY_OP_LOCALS;
@@ -500,18 +553,26 @@ void ggml_cuda_mul_mat_vec_q(
 
     const size_t ts_src0 = ggml_type_size(src0->type);
     const size_t ts_src1 = ggml_type_size(src1->type);
-    const size_t ts_dst  = ggml_type_size(dst->type);
+    const size_t ts_dst  = ggml_type_size(GGML_TYPE_F32);
 
     GGML_ASSERT(        nb00       == ts_src0);
     GGML_ASSERT(        nb10       == ts_src1);
-    GGML_ASSERT(        nb0        == ts_dst);
+    // GGML_ASSERT(        nb0        == ts_dst);
     GGML_ASSERT(!ids || ids->nb[0] == ggml_type_size(ids->type));
 
     GGML_ASSERT(!ids || ne12 == 1); // Implementation is only correct for batch size 1.
 
     const float   * src1_d =       (const float   *) src1->data;
     const int32_t *  ids_d = ids ? (const int32_t *)  ids->data : nullptr;
-    float         *  dst_d =       (float         *)  dst->data;
+    
+    ggml_cuda_pool_alloc<float> dst_f32_alloc(ctx.pool());
+    float * dst_d;
+    if (dst->type == GGML_TYPE_Q16_SA && src0->type == GGML_TYPE_Q4_SA) {
+        dst_f32_alloc.alloc(ne0 * ne1 * ne2 * ne3);
+        dst_d = dst_f32_alloc.get();
+    } else {
+        dst_d = (float *) dst->data;
+    }
 
     // If src0 is a temporary compute buffer, clear any potential padding.
     if (ggml_backend_buffer_get_usage(src0->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE) {
@@ -525,24 +586,65 @@ void ggml_cuda_mul_mat_vec_q(
     }
 
     const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
-    ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool(), ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1);
-    {
-        const int64_t s11 = src1->nb[1] / ts_src1;
-        const int64_t s12 = src1->nb[2] / ts_src1;
-        const int64_t s13 = src1->nb[3] / ts_src1;
-        quantize_row_q8_1_cuda(src1_d, nullptr, src1_q8_1.get(), src0->type, ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, stream);
-    }
 
     const int64_t s01 = src0->nb[1] / ts_src0;
-    const int64_t s11 = ne10_padded / QK8_1;
-    const int64_t s1  =  dst->nb[1] / ts_dst;
     const int64_t s02 = src0->nb[2] / ts_src0;
-    const int64_t s2  =  dst->nb[2] / ts_dst;
     const int64_t s03 = src0->nb[3] / ts_src0;
-    const int64_t s3  =  dst->nb[3] / ts_dst;
+    const int64_t s1  = (dst->type == GGML_TYPE_Q16_SA ) ? ne0 : (dst->nb[1] / ts_dst);
+    const int64_t s2  = (dst->type == GGML_TYPE_Q16_SA ) ? (ne0 * ne1) : (dst->nb[2] / ts_dst);
+    const int64_t s3  = (dst->type == GGML_TYPE_Q16_SA ) ? (ne0 * ne1 * ne2) : (dst->nb[3] / ts_dst);
+    
+    int64_t s11, s12, s13;
 
-    const int64_t s12 = ne11*s11;
-    const int64_t s13 = ne12*s12;
+    ggml_cuda_pool_alloc<char> src1_q16_SA(ctx.pool());
+    ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool());
+
+    const char * src1_q = nullptr;
+    
+    if (dst->type == GGML_TYPE_Q16_SA && src0->type == GGML_TYPE_Q4_SA) {
+        const size_t nbytes_src1_q16_SA = ne13*ne12 * ne11*ne10_padded * sizeof(block_q16_SA)/QK16_SA;
+        src1_q16_SA.alloc(nbytes_src1_q16_SA);
+        
+        ggml_cuda_pool_alloc<float> custom_qinfo_dev(ctx.pool());
+        float * custom_qinfo_ptr = nullptr;
+        const float * custom_qinfo_host = (const float *) src1->op_params;
+        
+        if (custom_qinfo_host) {
+            custom_qinfo_ptr = custom_qinfo_dev.alloc(2);
+            CUDA_CHECK(cudaMemcpyAsync(custom_qinfo_ptr, custom_qinfo_host, 2*sizeof(float),
+                                       cudaMemcpyHostToDevice, stream));
+        }
+        
+        {
+            const int64_t src1_s11 = src1->nb[1] / ts_src1;
+            const int64_t src1_s12 = src1->nb[2] / ts_src1;
+            const int64_t src1_s13 = src1->nb[3] / ts_src1;
+            quantize_row_q16_SA_cuda(src1_d, nullptr, src1_q16_SA.get(), src0->type,
+                ne10, src1_s11, src1_s12, src1_s13, ne10_padded, ne11, ne12, ne13, custom_qinfo_ptr, stream);
+        }
+
+        src1_q = src1_q16_SA.get();
+
+        s11 = ne10_padded / QK16_SA;
+        s12 = ne11*s11;
+        s13 = ne12*s12;
+    } else {
+        const size_t nbytes_src1_q8_1 = ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1;
+        src1_q8_1.alloc(nbytes_src1_q8_1);
+        {
+            const int64_t src1_s11 = src1->nb[1] / ts_src1;
+            const int64_t src1_s12 = src1->nb[2] / ts_src1;
+            const int64_t src1_s13 = src1->nb[3] / ts_src1;
+            quantize_row_q8_1_cuda(src1_d, nullptr, src1_q8_1.get(), src0->type,
+                ne10, src1_s11, src1_s12, src1_s13, ne10_padded, ne11, ne12, ne13, stream);
+        }
+
+        src1_q = src1_q8_1.get();
+
+        s11 = ne10_padded / QK8_1;
+        s12 = ne11*s11;
+        s13 = ne12*s12;
+    }
 
     // For MUL_MAT_ID the memory layout is different than for MUL_MAT:
     const int64_t ncols_dst          = ids ? ne2  : ne1;
@@ -554,10 +656,16 @@ void ggml_cuda_mul_mat_vec_q(
     const int64_t stride_channel_y   = ids ? s11  : s12;
 
     mul_mat_vec_q_switch_type(
-        src0->data, src0->type, src1_q8_1.get(), ids_d, dst_d, ne00,
+        src0->data, src0->type, src1_q, ids_d, dst_d, ne00,
         ne01,              ncols_dst,     s01, stride_col_y,     stride_col_dst,
         ne02, nchannels_y, nchannels_dst, s02, stride_channel_y, stride_channel_dst,
         ne03,              ne3,           s03, s13,              s3,                 stream);
+
+    
+    if (dst->type == GGML_TYPE_Q16_SA ) {
+        dequantize_and_quantize_f32_to_q16_sa_cuda(dst_d, (block_q16_SA *)dst->data,
+                                                   ne0*ne1*ne2*ne3, stream);
+    }
 }
 
 void ggml_cuda_op_mul_mat_vec_q(

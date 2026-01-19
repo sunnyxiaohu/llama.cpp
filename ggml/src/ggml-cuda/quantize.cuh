@@ -25,3 +25,19 @@ void quantize_mmq_q8_1_cuda(
         const float * x, const int32_t * ids, void * vy,
         ggml_type type_src0, int64_t ne00, int64_t s01, int64_t s02, int64_t s03,
         int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3, cudaStream_t stream);
+
+void quantize_mmq_q16_SA_cuda(
+        const float * x, const int32_t * ids, void * vy,
+        ggml_type type_src0, int64_t ne00, int64_t s01, int64_t s02, int64_t s03,
+        int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3,
+        const float * custom_qinfo, cudaStream_t stream);
+
+void quantize_row_q16_SA_cuda(
+        const float * x, const int32_t * ids, void * vy,
+        ggml_type type_src0, int64_t ne00, int64_t s01, int64_t s02, int64_t s03,
+        int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3,
+        const float * custom_qinfo, cudaStream_t stream);
+
+void dequantize_and_quantize_f32_to_q16_sa_cuda(
+        const float * f32_data, block_q16_SA * q16_data,
+        int64_t n_elements, cudaStream_t stream);

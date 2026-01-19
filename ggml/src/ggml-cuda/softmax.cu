@@ -157,7 +157,7 @@ static void soft_max_f32_cuda(const float * x, const T * mask, float * dst, cons
     const dim3 block_dims(nth,     1, 1);
     const dim3 block_nums(nrows_x, 1, 1);
     const size_t nbytes_shared = (GGML_PAD(ncols_x, WARP_SIZE) + WARP_SIZE)*sizeof(float);
-    static_assert(CUDA_SOFT_MAX_BLOCK_SIZE == 1024, "These values need to be adjusted.");
+    static_assert(CUDA_SOFT_MAX_BLOCK_SIZE == 512, "These values need to be adjusted.");
 
     const uint32_t n_head      = nrows_x/nrows_y;
     const uint32_t n_head_log2 = 1u << (uint32_t) floorf(log2f((float) n_head));
@@ -189,15 +189,15 @@ static void soft_max_f32_cuda(const float * x, const T * mask, float * dst, cons
                     (x, mask, dst, ncols_x, nrows_y, scale, max_bias, m0, m1, n_head_log2);
                 break;
             case 1024:
-                soft_max_f32<true, 1024, 1024><<<block_nums, block_dims, nbytes_shared, stream>>>
+                soft_max_f32<true, 1024, 512><<<block_nums, block_dims, nbytes_shared, stream>>>
                     (x, mask, dst, ncols_x, nrows_y, scale, max_bias, m0, m1, n_head_log2);
                 break;
             case 2048:
-                soft_max_f32<true, 2048, 1024><<<block_nums, block_dims, nbytes_shared, stream>>>
+                soft_max_f32<true, 2048, 512><<<block_nums, block_dims, nbytes_shared, stream>>>
                     (x, mask, dst, ncols_x, nrows_y, scale, max_bias, m0, m1, n_head_log2);
                 break;
             case 4096:
-                soft_max_f32<true, 4096, 1024><<<block_nums, block_dims, nbytes_shared, stream>>>
+                soft_max_f32<true, 4096, 512><<<block_nums, block_dims, nbytes_shared, stream>>>
                     (x, mask, dst, ncols_x, nrows_y, scale, max_bias, m0, m1, n_head_log2);
                 break;
             default:

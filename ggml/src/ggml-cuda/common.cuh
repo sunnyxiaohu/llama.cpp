@@ -625,6 +625,20 @@ struct ggml_cuda_type_traits<GGML_TYPE_IQ3_S> {
     static constexpr int qi = QI3_S;
 };
 
+template<>
+struct ggml_cuda_type_traits<GGML_TYPE_Q4_SA> {
+    static constexpr int qk = QK4_SA;
+    static constexpr int qr = QR4_SA;
+    static constexpr int qi = QI4_SA;
+};
+
+template<>
+struct ggml_cuda_type_traits<GGML_TYPE_Q16_SA> {
+    static constexpr int qk = QK16_SA;
+    static constexpr int qr = QR16_SA;
+    static constexpr int qi = QI16_SA;
+};
+
 //////////////////////
 
 struct ggml_cuda_device_info {

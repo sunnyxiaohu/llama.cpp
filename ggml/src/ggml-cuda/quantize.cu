@@ -188,3 +188,234 @@ void quantize_mmq_q8_1_cuda(
             break;
     }
 }
+
+static __global__ void quantize_mmq_q16_SA(
+        const float * __restrict__ x, const int32_t * __restrict__ ids, void * __restrict__ vy,
+        const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
+        const int64_t ne0, const int ne1, const int ne2, const float * __restrict__ custom_qinfo) {
+
+    const int64_t i0 = ((int64_t)blockDim.x*blockIdx.y + threadIdx.x)*4;
+
+    if (i0 >= ne0) {
+        return;
+    }
+
+    const int64_t i1 = blockIdx.x;
+    const int64_t i2 = blockIdx.z % ne2;
+    const int64_t i3 = blockIdx.z / ne2;
+
+    const int64_t i00 = i0;
+    const int64_t i01 = ids ? ids[i1] : i1;
+    const int64_t i02 = i2;
+    const int64_t i03 = i3;
+
+    const float4 * x4 = (const float4 *) x;
+    block_q16_SA_mmq * y = (block_q16_SA_mmq *) vy;
+
+    const int64_t ib0 = blockIdx.z*((int64_t)gridDim.x*gridDim.y*blockDim.x/QK16_SA); // first block of channel
+    const int64_t ib  = ib0 + (i0 / (4*QK16_SA))*ne1 + blockIdx.x;                   // block index in channel
+    const int64_t iqs = i0 % (4*QK16_SA);                                            // quant index in block
+
+    // Load 4 floats per thread
+    const float4 xi = i0 < ne00 ? x4[(i03*s03 + i02*s02 + i01*s01 + i00)/4] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+    // Check if we have custom quantization info
+    const bool use_custom_qinfo = custom_qinfo != nullptr;
+
+    float scale_val;
+    int16_t zero_point;
+
+    if (use_custom_qinfo) {
+        // Use provided custom quantization info
+        scale_val = custom_qinfo[0];
+        zero_point = (int16_t)custom_qinfo[1];
+    } else {
+        // Find min and max values across the 4 elements
+        float min_val = fminf(fminf(xi.x, xi.y), fminf(xi.z, xi.w));
+        float max_val = fmaxf(fmaxf(xi.x, xi.y), fmaxf(xi.z, xi.w));
+
+        // Exchange min/max values between all threads in warp to find global min/max for the block
+    #pragma unroll
+        for (int offset = WARP_SIZE/2; offset > 0; offset /= 2) {
+            min_val = fminf(min_val, __shfl_xor_sync(0xFFFFFFFF, min_val, offset, WARP_SIZE));
+            max_val = fmaxf(max_val, __shfl_xor_sync(0xFFFFFFFF, max_val, offset, WARP_SIZE));
+        }
+
+        // Quantization parameters
+        const int16_t quant_min = - (1 << 15);
+        const int16_t quant_max = (1 << 15) - 1;
+
+        // Calculate scale and zero_point
+        scale_val = (max_val - min_val) / (quant_max - quant_min);
+        const float inv_scale = scale_val ? 1.0f/scale_val : 0.0f;
+        zero_point = fmaxf(fminf(quant_min - roundf(min_val*inv_scale), quant_max), quant_min);
+    }
+
+    const float inv_scale = scale_val ? 1.0f/scale_val : 0.0f;
+    const int16_t quant_min = - (1 << 15);
+    const int16_t quant_max = (1 << 15) - 1;
+
+    // Quantize the 4 values
+    // 超出边界时填充 zero_point 而不是 0，这样反量化后值为 0
+    int16_t q[4];
+    q[0] = (i0 + 0 < ne00) ? fmaxf(fminf(roundf(xi.x*inv_scale) + zero_point, quant_max), quant_min) : zero_point;
+    q[1] = (i0 + 1 < ne00) ? fmaxf(fminf(roundf(xi.y*inv_scale) + zero_point, quant_max), quant_min) : zero_point;
+    q[2] = (i0 + 2 < ne00) ? fmaxf(fminf(roundf(xi.z*inv_scale) + zero_point, quant_max), quant_min) : zero_point;
+    q[3] = (i0 + 3 < ne00) ? fmaxf(fminf(roundf(xi.w*inv_scale) + zero_point, quant_max), quant_min) : zero_point;
+
+    // Write quantized values to global memory
+    if (i0 + 0 < ne0) y[ib].qs[iqs + 0] = q[0];
+    if (i0 + 1 < ne0) y[ib].qs[iqs + 1] = q[1];
+    if (i0 + 2 < ne0) y[ib].qs[iqs + 2] = q[2];
+    if (i0 + 3 < ne0) y[ib].qs[iqs + 3] = q[3];
+    
+    // Write scale and zero_point (only one thread per slot should do this)
+    if (iqs % QK16_SA == 0) {
+        y[ib].scale[iqs/32] = __float2half(scale_val);
+        y[ib].zero_point[iqs/32] = zero_point;
+    }
+}
+
+void quantize_mmq_q16_SA_cuda(
+        const float * x, const int32_t * ids, void * vy, const ggml_type type_src0,
+        const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
+        const int64_t ne0, const int64_t ne1, const int64_t ne2, const int64_t ne3,
+        const float * custom_qinfo, cudaStream_t stream) {
+    GGML_ASSERT(ne00 % 4 == 0);
+    GGML_ASSERT(ne0 % (4*QK16_SA) == 0);
+
+    // ne1 tends to assume the highest values, therefore use it as the "x" dimension of the CUDA grid:
+    const int64_t block_num_y = (ne0 + 4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ - 1) / (4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ);
+    const dim3 num_blocks(ne1, block_num_y, ne2*ne3);
+    const dim3 block_size(CUDA_QUANTIZE_BLOCK_SIZE_MMQ, 1, 1);
+
+    quantize_mmq_q16_SA<<<num_blocks, block_size, 0, stream>>>(
+        x, ids, vy, ne00, s01, s02, s03, ne0, ne1, ne2, custom_qinfo);
+    GGML_UNUSED(type_src0);
+}
+
+static __global__ void quantize_row_q16_SA(
+        const float * __restrict__ x, void * __restrict__ vy,
+        const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
+        const int64_t ne0, const int ne1, const int ne2,
+        const float * __restrict__ custom_qinfo) {
+
+    const int64_t i0 = (int64_t)blockDim.x*blockIdx.x + threadIdx.x;
+
+    if (i0 >= ne0) {
+        return;
+    }
+
+    const int64_t i1 = blockIdx.y;
+    const int64_t i2 = blockIdx.z % ne2;
+    const int64_t i3 = blockIdx.z / ne2;
+
+    const int64_t & i00 = i0;
+    const int64_t & i01 = i1;
+    const int64_t & i02 = i2;
+    const int64_t & i03 = i3;
+
+    const int64_t i_cont = ((i3*ne2 + i2) * ne1 + i1) * ne0 + i0;
+
+    block_q16_SA * y = (block_q16_SA *) vy;
+
+    const int64_t ib  = i_cont / QK16_SA; // block index
+    const int64_t iqs = i_cont % QK16_SA; // quant index in block
+
+    const float xi = i0 < ne00 ? x[i03*s03 + i02*s02 + i01*s01 + i00] : 0.0f;
+
+    const bool use_custom_qinfo = custom_qinfo != nullptr;
+
+    float scale_val;
+    int16_t zero_point;
+
+    if (use_custom_qinfo) {
+        scale_val = custom_qinfo[0];
+        zero_point = (int16_t)custom_qinfo[1];
+    } else {
+        float min_val = xi;
+        float max_val = xi;
+
+    #pragma unroll
+        for (int offset = WARP_SIZE/2; offset > 0; offset /= 2) {
+            min_val = fminf(min_val, __shfl_xor_sync(0xFFFFFFFF, min_val, offset, WARP_SIZE));
+            max_val = fmaxf(max_val, __shfl_xor_sync(0xFFFFFFFF, max_val, offset, WARP_SIZE));
+        }
+
+        const int16_t quant_min = -(1 << 15);
+        const int16_t quant_max = (1 << 15) - 1;
+
+        scale_val = (max_val - min_val) / (quant_max - quant_min);
+        const float inv_scale = scale_val ? 1.0f/scale_val : 0.0f;
+        zero_point = fmaxf(fminf(quant_min - roundf(min_val*inv_scale), quant_max), quant_min);
+    }
+
+    const float inv_scale = scale_val ? 1.0f/scale_val : 0.0f;
+    const int16_t quant_min = -(1 << 15);
+    const int16_t quant_max = (1 << 15) - 1;
+
+    const int16_t q = (i0 < ne00) ? 
+        (int16_t)fmaxf(fminf(roundf(xi*inv_scale) + zero_point, quant_max), quant_min) : 
+        zero_point;
+
+    y[ib].qs[iqs] = q;
+
+    if (iqs > 0) {
+        return;
+    }
+
+    y[ib].scale = __float2half(scale_val);
+    y[ib].zero_point = zero_point;
+}
+
+void quantize_row_q16_SA_cuda(
+        const float * x, const int32_t * ids, void * vy, const ggml_type type_src0,
+        const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
+        const int64_t ne0, const int64_t ne1, const int64_t ne2, const int64_t ne3,
+        const float * custom_qinfo, cudaStream_t stream) {
+    GGML_ASSERT(!ids);
+    GGML_ASSERT(ne0 % QK16_SA == 0);
+
+    const int64_t block_num_x = (ne0 + CUDA_QUANTIZE_BLOCK_SIZE - 1) / CUDA_QUANTIZE_BLOCK_SIZE;
+    const dim3 num_blocks(block_num_x, ne1, ne2*ne3);
+    const dim3 block_size(CUDA_QUANTIZE_BLOCK_SIZE, 1, 1);
+    quantize_row_q16_SA<<<num_blocks, block_size, 0, stream>>>(x, vy, ne00, s01, s02, s03, ne0, ne1, ne2, custom_qinfo);
+    GGML_UNUSED(type_src0);
+}
+
+static __global__ void dequantize_and_quantize_f32_to_q16_sa_kernel(
+        const float * f32_data, block_q16_SA * q16_data, int64_t n_elements) {
+    int64_t i = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (i >= n_elements) {
+        return;
+    }
+
+    int64_t block_index = i / QK16_SA;
+    int64_t in_block_index = i % QK16_SA;
+
+    float f_val = f32_data[i];
+
+    float scale = __half2float(q16_data[block_index].scale);
+    int16_t zero_point = q16_data[block_index].zero_point;
+
+    float inv_scale = scale != 0.0f ? 1.0f / scale : 0.0f;
+
+    const int16_t quant_min = -(1 << 15);
+    const int16_t quant_max = (1 << 15) - 1;
+
+    int16_t q_val = fmaxf(fminf(roundf(f_val * inv_scale) + zero_point, quant_max), quant_min);
+
+    q16_data[block_index].qs[in_block_index] = q_val;
+}
+
+void dequantize_and_quantize_f32_to_q16_sa_cuda(
+        const float * f32_data, block_q16_SA * q16_data,
+        int64_t n_elements, cudaStream_t stream) {
+    const int num_blocks = (n_elements + CUDA_QUANTIZE_BLOCK_SIZE_MMQ - 1) / CUDA_QUANTIZE_BLOCK_SIZE_MMQ;
+    const int num_threads = CUDA_QUANTIZE_BLOCK_SIZE_MMQ;
+
+    dequantize_and_quantize_f32_to_q16_sa_kernel<<<num_blocks, num_threads, 0, stream>>>(
+        f32_data, q16_data, n_elements);
+    CUDA_CHECK(cudaGetLastError());
+}
