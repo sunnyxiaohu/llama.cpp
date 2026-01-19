@@ -51,6 +51,7 @@ static constexpr __device__ int get_vdr_mmvq(ggml_type type) {
         case GGML_TYPE_IQ4_NL:  return VDR_IQ4_NL_Q8_1_MMVQ;
         case GGML_TYPE_IQ4_XS:  return VDR_IQ4_XS_Q8_1_MMVQ;
         case GGML_TYPE_Q4_SA:   return VDR_Q4_SA_Q16_SA_MMVQ;
+        case GGML_TYPE_Q16_SA:  return VDR_Q16_SA_Q16_SA_MMVQ;
         default:                return 1;
     }
 }
@@ -152,7 +153,7 @@ static __global__ void mul_mat_vec_q(
     constexpr int rows_per_cuda_block = calc_rows_per_block(ncols_dst, table_id);
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
 
-    constexpr vec_dot_q_cuda_t vec_dot_q_cuda = (type != GGML_TYPE_Q4_SA) ? get_vec_dot_q_cuda(type) : nullptr;
+    constexpr vec_dot_q_cuda_t vec_dot_q_cuda = (type != GGML_TYPE_Q4_SA && type != GGML_TYPE_Q16_SA) ? get_vec_dot_q_cuda(type) : nullptr;
 
     const     int tid = warp_size*threadIdx.y + threadIdx.x;
     const     int row0 = rows_per_cuda_block*blockIdx.x;
@@ -176,7 +177,7 @@ static __global__ void mul_mat_vec_q(
         const block_q16_SA * y = ((const block_q16_SA *) vy) + sample_y*stride_sample_y + channel_y*stride_channel_y;
 
         for (int kbx = tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
-            const int kby = kbx; 
+            const int kby = kbx;
 
             const int kqs = vdr * (tid % (qi/vdr));
 
@@ -185,6 +186,23 @@ static __global__ void mul_mat_vec_q(
 #pragma unroll
                 for (int i = 0; i < rows_per_cuda_block; ++i) {
                     tmp[j][i] += vec_dot_q4_SA_q16_SA(
+                        vx, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
+                }
+            }
+        }
+    } else if constexpr (type == GGML_TYPE_Q16_SA) {
+        const block_q16_SA * y = ((const block_q16_SA *) vy) + sample_y*stride_sample_y + channel_y*stride_channel_y;
+
+        for (int kbx = tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
+            const int kby = kbx;
+
+            const int kqs = vdr * (tid % (qi/vdr));
+
+#pragma unroll
+            for (int j = 0; j < ncols_dst; ++j) {
+#pragma unroll
+                for (int i = 0; i < rows_per_cuda_block; ++i) {
+                    tmp[j][i] += vec_dot_q16_SA_q16_SA(
                         vx, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
                 }
             }
@@ -505,6 +523,13 @@ static void mul_mat_vec_q_switch_type(
             break;
         case GGML_TYPE_Q4_SA:
             mul_mat_vec_q_switch_ncols_dst<GGML_TYPE_Q4_SA>
+                (vx, vy, ids, dst, ncols_x, nrows_x, ncols_dst, stride_row_x, stride_col_y, stride_col_dst,
+                 nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
+                 nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst,
+                 stream);
+            break;
+        case GGML_TYPE_Q16_SA:
+            mul_mat_vec_q_switch_ncols_dst<GGML_TYPE_Q16_SA>
                 (vx, vy, ids, dst, ncols_x, nrows_x, ncols_dst, stride_row_x, stride_col_y, stride_col_dst,
                  nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
                  nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst,

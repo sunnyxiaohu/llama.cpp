@@ -858,7 +858,9 @@ static __device__ __forceinline__ void vec_dot_q16_SA_q16_SA_dp4a(
     const int   * y_base = (const int *) y;
 
 
-    for (int k01 = 0; k01 < WARP_SIZE; k01 += QR16_SA*VDR_Q16_SA_Q16_SA_MMQ) {
+    // VDR_Q16_SA_Q16_SA_MMQ = 4 需要 4 个 int（8 个元素）
+    // 循环步长应该是 8 个元素（4 个 int），而不是 2 个元素（1 个 int）
+    for (int k01 = 0; k01 < WARP_SIZE; k01 += VDR_Q16_SA_Q16_SA_MMQ * 2) {
         const int k0 = k00 + k01; // 元素索引; k0 / QR16_SA，块索引; k0 / (QR16_SA*QI16_SA), 整数块内索引
 
 #pragma unroll
@@ -877,21 +879,25 @@ static __device__ __forceinline__ void vec_dot_q16_SA_q16_SA_dp4a(
                 // const int qs_start = row_start + 6; // 量化参数（qs）在scale[4]（4 个整数） + zp[4]（2 个整数）之后开始
                 const float * y_scale_row = (const float *) (y_base + row_start);
                 const int16_t * y_zp_row = (const int16_t *) (y_base + row_start + 4);
-                const int   * y_qs = (const int *)  (y_base + row_start + 6);                
+                // y_qs 需要根据 k01 进行偏移：k01 是元素索引偏移，每次循环增加 8（4 个 int）
+                // 所以 k01 个元素对应的 y_qs 偏移是 k01/2（即 k01 >> 1）
+                const int   * y_qs = (const int *)  (y_base + row_start + 6 + k01 / 2);                
                 const float y_scale_val = y_scale_row[0];
                 const int16_t y_zp_val = y_zp_row[0];
             
-                // const float x_scale = x_df[i*(WARP_SIZE/QI16_SA) + i/QI16_SA + k0/(QR16_SA*QI16_SA)];
-                // const int16_t x_zp = x_sc[i*(WARP_SIZE/QI16_SA) + i/QI16_SA + k0/(QR16_SA*QI16_SA)];
-                const float x_scale = x_df[i*(WARP_SIZE/QI16_SA) + i/QI16_SA + k0/(QK16_SA/4)];
-                const int16_t x_zp = x_sc[i*(WARP_SIZE/QI16_SA) + i/QI16_SA + k0/(QK16_SA/4)];                
+                // Q16_SA 是 per-tensor 量化，所有 block 的 scale 和 zero_point 相同
+                // 因此使用第一个 block 的量化参数
+                const float x_scale = x_df[i*(WARP_SIZE/QI16_SA) + i/QI16_SA ];
+                const int16_t x_zp = x_sc[i*(WARP_SIZE/QI16_SA) + i/QI16_SA ]; 
+                               
                 // const int v0 = x_qs[i*(WARP_SIZE + 1) + k0/QR16_SA];
 
                 // k0/QR4_SA = k0/2 是 x_qs 中的 int 偏移
-                // QR16_SA = 0.5, k0 / QR16_SA = 2*k0, QR16_SA*QI16_SA = QK16_SA/4
+                // 对于 Q16_SA，k0 是元素索引，每个 int 包含 2 个元素，所以 int 索引是 k0/2
+                // 注意：虽然 k0/QR16_SA = 2*k0，但这是块索引，不是 x_qs 的 int 索引
                 float dot_result = vec_dot_q16_SA_q16_SA_impl<VDR_Q16_SA_Q16_SA_MMQ>
-                    (&x_qs[i*(WARP_SIZE + 1) + 2*k0], y_qs,
-                     x_scale, x_zp, y_scale_val, y_zp_val);
+                    (&x_qs[i*(WARP_SIZE + 1) + k0 / 2 ], y_qs,
+                     x_scale, y_scale_val, x_zp, y_zp_val);
                 sum[j0/nwarps*mmq_y/WARP_SIZE + i0/WARP_SIZE] += dot_result;
             }
         }
@@ -2986,9 +2992,15 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
             
             // 仅在当前迭代确实需要时，才加载第二个数据块
             // 只有满足以下两个条件，才需要第二个数据块：
-            // 1.  当前迭代包含的数据块数量 > 4（即对应元素数量超过 128 个）,4: VDR_Q4_SA_Q16_SA_MMQ
+            // 1.  当前迭代包含的数据块数量超过 WARP_SIZE 对应的块数
+            //     - 对于 Q4_SA：需要 > 4 个块（4 个 Q4_SA block = 1 个 Q16_SA block，WARP_SIZE=32 对应 4 个 Q4_SA block）
+            //     - 对于 Q16_SA：需要 > 1 个块（WARP_SIZE=32 对应 1 个 Q16_SA block）
             // 2.  第二个 Q16_SA_mmq 数据块处于 K 维度的有效范围内
-            const bool need_second_block = (blocks_in_this_iter > 4) && (kb0_q16_plus1 * 4 < kb0_stop);
+            // 对于 Q4_SA：需要将 Q16_SA 块索引转换为 Q4_SA 块索引（乘以 4）再比较
+            // 对于 Q16_SA：直接比较 Q16_SA 块索引
+            const bool need_second_block = ((type == GGML_TYPE_Q4_SA) ? (blocks_in_this_iter > 4) : (blocks_in_this_iter > 1)) && 
+                ((type == GGML_TYPE_Q4_SA) ? (kb0_q16_plus1 * 4 < kb0_stop) : (kb0_q16_plus1 < kb0_stop));
+                
             
             // Y 布局: [k_blocks][n_rows][block_size_ints]
             // stride = ncols_y * block_size_ints
@@ -3027,7 +3039,9 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
         if ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA)) {
             // 计算当前迭代实际处理的 block 数量
             const int blocks_in_this_iter = min(blocks_per_iter, kb0_stop - kb0);
-            if (blocks_in_this_iter > 4) {
+            // 对于 Q4_SA：需要 > 4 个块才调用第二个 vec_dot（处理第二个 WARP_SIZE 的数据）
+            // 对于 Q16_SA：需要 > 1 个块才调用第二个 vec_dot（处理第二个 WARP_SIZE 的数据）
+            if ((type == GGML_TYPE_Q4_SA) ? (blocks_in_this_iter > 4) : (blocks_in_this_iter > 1)) {
                 vec_dot(tile_x, tile_y, sum, WARP_SIZE);
             }
         } else {

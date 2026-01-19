@@ -106,9 +106,9 @@ template <int vdr> static __device__ __forceinline__ float vec_dot_q16_SA_q16_SA
     const int * __restrict__ v, const int * __restrict__ u,
     const float d16_0, const float d16, const int16_t & zp16_0, const int16_t & zp16) {
 
-    int sumi = 0;
-    int sumq16_0 = 0;
-    int sumq16 = 0;
+    int64_t sumi = 0;
+    int64_t sumq16_0 = 0;
+    int64_t sumq16 = 0;
 
     // v[] 和 u[] 都是连续布局（匹配 Q16_SA 的存储方式）：
     // v[i] 包含 2 个连续的 q16 值，和 u[i] 匹配
@@ -138,8 +138,12 @@ template <int vdr> static __device__ __forceinline__ float vec_dot_q16_SA_q16_SA
 
     // Q16_SA: x = d16_0 * (q16_0 - zp16_0)
     // Q16_SA: x = d16 * (q16 - zp16)
-    // 点积 = d16_0 * d16 * (sum(q16_0*q16) - zp16 * sum(q16_0) - zp16_0 * sum(q16) - zp16 * zp16_0)
-    return d16_0 * d16 * (sumi - zp16 * sumq16_0 - zp16_0 * sumq16 - zp16 * zp16_0);
+    // 点积 = sum(x0 * x1) = sum(d16_0 * (q16_0 - zp16_0) * d16 * (q16 - zp16))
+    //      = d16_0 * d16 * sum((q16_0 - zp16_0) * (q16 - zp16))
+    //      = d16_0 * d16 * (sum(q16_0*q16) - zp16*sum(q16_0) - zp16_0*sum(q16) + zp16*zp16_0*count)
+    // 其中 count = 2*vdr（每个 int 包含 2 个 int16_t，循环 vdr 次）
+    const int count = 2 * vdr;
+    return d16_0 * d16 * (sumi - zp16 * sumq16_0 - zp16_0 * sumq16 + zp16 * zp16_0 * count);
 }
 
 #define VDR_Q4_1_Q8_1_MMVQ 2
