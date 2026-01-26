@@ -273,10 +273,12 @@ class ModelBase:
         
         # 用于跟踪已经写入的 MLP 激活函数量化信息，避免重复写入
         written_mlp_acts = set()
+        written_dot_acts = set()
+        written_add_acts = set()
         written_rope_acts = set()
         written_softmax_acts = set()
         processed_softmax_keys = set()
-        softmax_qinfo_keys = [key for key in custom_qinfo.keys() if "softmax" in key.lower()]
+        softmax_qinfo_keys = [key for key in custom_qinfo.keys() if "softmax" in key.lower() and "softmax1" not in key.lower()]
 
         for name, data_torch in chain(self.generate_extra_tensors(), self.get_tensors()):
             if not name.endswith((".weight")):
@@ -312,6 +314,21 @@ class ModelBase:
             
             # 为 MLP 激活函数添加特定的量化信息
             if "mlp" in mod_name.lower():
+                # 从 mod_name 中提取 MLP 基础路径，去掉 down_proj, up_proj, gate_proj 等字段
+                # 例如：model.layers.0.mlp.down_proj -> model.layers.0.mlp
+                mlp_base_name = mod_name
+                if '.' in mod_name:
+                    parts = mod_name.split('.')
+                    # 找到 mlp 的位置
+                    mlp_index = -1
+                    for i, part in enumerate(parts):
+                        if part == 'mlp':
+                            mlp_index = i
+                            break
+                    # 如果找到了 mlp，只保留到 mlp 为止的部分
+                    if mlp_index != -1:
+                        mlp_base_name = '.'.join(parts[:mlp_index + 1])
+                
                 # 使用 act_fn 格式的激活函数量化名称
                 mlp_act_names = ['act_fn.input_act_fake_quant', 'act_fn.output_act_fake_quant']
                 
@@ -320,21 +337,6 @@ class ModelBase:
                 
                 # 记录 MLP 激活函数的量化信息
                 for mlp_act_name in mlp_act_names:
-                    # 从 mod_name 中提取 MLP 基础路径，去掉 down_proj, up_proj, gate_proj 等字段
-                    # 例如：model.layers.0.mlp.down_proj -> model.layers.0.mlp
-                    mlp_base_name = mod_name
-                    if '.' in mod_name:
-                        parts = mod_name.split('.')
-                        # 找到 mlp 的位置
-                        mlp_index = -1
-                        for i, part in enumerate(parts):
-                            if part == 'mlp':
-                                mlp_index = i
-                                break
-                        # 如果找到了 mlp，只保留到 mlp 为止的部分
-                        if mlp_index != -1:
-                            mlp_base_name = '.'.join(parts[:mlp_index + 1])
-                    
                     mod_mlp_act_name = mlp_base_name + '.' + mlp_act_name
                     if mod_mlp_act_name in custom_qinfo:
                         qinfo = custom_qinfo[mod_mlp_act_name]
@@ -358,6 +360,70 @@ class ModelBase:
                                 
                                 # 标记这个 MLP 激活函数量化信息已经写入
                                 written_mlp_acts.add(new_mlp_act_name)
+                
+                # 为 dot 添加量化信息
+                dot_act_names = ['dot.firstinput_act_fake_quant', 'dot.secondinput_act_fake_quant', 'dot.output_act_fake_quant']
+                
+                # 记录 dot 的量化信息
+                for dot_act_name in dot_act_names:
+                    mod_dot_act_name = mlp_base_name + '.' + dot_act_name
+                    if mod_dot_act_name in custom_qinfo:
+                        qinfo = custom_qinfo[mod_dot_act_name]
+                        logger.info(f"gguf: Found dot quantization info for {mod_dot_act_name}")
+                        
+                        # 将 dot 的量化信息添加到 GGUF 文件中
+                        # 使用 mlp_base_name+'.dot' 让 tensor_mapping 自动映射到正确的 tensor
+                        for new_name, data_torch in (self.modify_tensors(data_torch, mlp_base_name+'.dot', bid)):
+                            if isinstance(qinfo['scale'], list):
+                                logger.warning(f'Unsupported qinfo type: <{type(qinfo["scale"])}> for dot {mod_dot_act_name}')
+                                continue
+                            else:
+                                new_dot_act_name = new_name + '.' + dot_act_name
+                                
+                                # 检查是否已经写入过这个 dot 量化信息
+                                if new_dot_act_name in written_dot_acts:
+                                    logger.info(f"gguf: Skipping already written dot quantization for {new_dot_act_name}")
+                                    continue
+                                
+                                self.gguf_writer.add_array(new_dot_act_name, [qinfo['scale'], float(qinfo['zero_point'])])
+                                logger.info(f"gguf: Added dot quantization: {new_dot_act_name} = [{qinfo['scale']}, {qinfo['zero_point']}]")
+                                
+                                # 标记这个 dot 量化信息已经写入
+                                written_dot_acts.add(new_dot_act_name)
+                
+                # 为 add 添加量化信息
+                # add1 对应 ffn_inp，add2 对应 ffn_add
+                add_base_names = ['add1', 'add2']
+                add_act_names = ['firstinput_act_fake_quant', 'secondinput_act_fake_quant', 'output_act_fake_quant']
+                
+                for add_base_name in add_base_names:
+                    # 构建 add 的基础名称，例如 model.layers.0.add1
+                    add_mod_base_name = mlp_base_name.replace('.mlp', '') + '.' + add_base_name
+                    
+                    # 记录 add 的量化信息
+                    for add_act_name in add_act_names:
+                        mod_add_act_name = add_mod_base_name + '.' + add_act_name
+                        if mod_add_act_name in custom_qinfo:
+                            qinfo = custom_qinfo[mod_add_act_name]
+                            logger.info(f"gguf: Found add quantization info for {mod_add_act_name}")
+                            
+                            # 将 add 的量化信息添加到 GGUF 文件中
+                            # 使用 blk.{bid}.{add_base_name} 格式
+                            if bid is not None:
+                                new_add_name = f"blk.{bid}.{add_base_name}"
+                                new_add_act_name = new_add_name + '.' + add_act_name
+                                
+                                # 检查是否已经写入过这个 add 量化信息
+                                if new_add_act_name in written_add_acts:
+                                    logger.info(f"gguf: Skipping already written add quantization for {new_add_act_name}")
+                                    continue
+                                
+                                else:
+                                    self.gguf_writer.add_array(new_add_act_name, [qinfo['scale'], float(qinfo['zero_point'])])
+                                    logger.info(f"gguf: Added add quantization: {new_add_act_name} = [{qinfo['scale']}, {qinfo['zero_point']}]")
+                                    
+                                    # 标记这个 add 量化信息已经写入
+                                    written_add_acts.add(new_add_act_name)
             # 为rope添加量化信息
             if 'self_attn' in mod_name:
                 self_attn_base_name = mod_name
@@ -373,28 +439,28 @@ class ModelBase:
                     if self_attn_index != -1:
                         self_attn_base_name = '.'.join(parts[:self_attn_index + 1])
                         
-                mod_names = [self_attn_base_name+'.matmul3',self_attn_base_name+'.matmul4']
+                mod_names = [self_attn_base_name+'.matmul1',self_attn_base_name+'.matmul2',self_attn_base_name+'.matmul3',self_attn_base_name+'.matmul4']
                 for act_name in act_names:
-                    for mod_name in mod_names:
-                        mod_act_name = mod_name + '.' + act_name
+                    for mod_name_rope in mod_names:
+                        mod_act_name = mod_name_rope + '.' + act_name
                         if mod_act_name in custom_qinfo:
                             qinfo = custom_qinfo[mod_act_name]
-                            logger.info(f"gguf: Found rope activation quantization info for {mod_act_name}")
+                            logger.info(f"gguf: Found noweight activation quantization info for {mod_act_name}")
                             # 将 rope 激活函数的量化信息添加到 GGUF 文件中
-                            for new_name, data_torch in (self.modify_tensors(data_torch, mod_name, bid)):
+                            for new_name, data_torch in (self.modify_tensors(data_torch, mod_name_rope, bid)):
                                 if isinstance(qinfo['scale'], list):
-                                    logger.warning(f'Unsupported qinfo type: <{type(qinfo["scale"])}> for rope activation {mod_act_name}')
+                                    logger.warning(f'Unsupported qinfo type: <{type(qinfo["scale"])}> for noweight activation {mod_act_name}')
                                     continue
                                 else:
                                     new_rope_act_name = new_name + '.' + act_name
                                     
                                     # 检查是否已经写入过这个 rope 激活函数量化信息
                                     if new_rope_act_name in written_rope_acts:
-                                        logger.info(f"gguf: Skipping already written rope activation quantization for {new_rope_act_name}")
+                                        logger.info(f"gguf: Skipping already written noweight activation quantization for {new_rope_act_name}")
                                         continue
                                     
                                     self.gguf_writer.add_array(new_rope_act_name, [qinfo['scale'], float(qinfo['zero_point'])])
-                                    logger.info(f"gguf: Added rope activation quantization: {new_rope_act_name} = [{qinfo['scale']}, {qinfo['zero_point']}]")
+                                    logger.info(f"gguf: Added noweight activation quantization: {new_rope_act_name} = [{qinfo['scale']}, {qinfo['zero_point']}]")
                                     
                                     # 标记这个 rope 激活函数量化信息已经写入
                                     written_rope_acts.add(new_rope_act_name)
@@ -461,6 +527,7 @@ class ModelBase:
                     else:
                         new_act_name = new_name.replace(".weight", ".") + act_name
                         self.gguf_writer.add_array(new_act_name, [qinfo['scale'], float(qinfo['zero_point'])])
+                        logger.info(f"gguf: Added activation quantization: {new_act_name} = [{qinfo['scale']}, {qinfo['zero_point']}]")
                         # self.gguf_writer.add_float32(new_act_name, qinfo['scale'])
                     idx += 1
                 if idx != 1:

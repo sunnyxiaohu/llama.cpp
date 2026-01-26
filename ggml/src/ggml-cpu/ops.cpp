@@ -1044,7 +1044,9 @@ static void ggml_compute_forward_dup_bytes(
     if (ggml_is_contiguous(dst)) {
         size_t id = 0;
         char * dst_ptr = (char *) dst->data;
-        const size_t rs = ne00 * type_size;
+        // 对于量化类型，需要使用 ggml_row_size 来计算行大小
+        // 因为 ne00 是元素数量，而 type_size 是 block 大小
+        const size_t rs = ggml_is_quantized(src0->type) ? ggml_row_size(src0->type, ne00) : ne00 * type_size;
 
         if (nb00 == type_size) {
             // src0 is contigous on first dimension, copy by rows
@@ -1061,19 +1063,39 @@ static void ggml_compute_forward_dup_bytes(
             }
         } else {
             //printf("%s: this is not optimal - fix me\n", __func__);
-
-            for (int64_t i03 = 0; i03 < ne03; i03++) {
-                for (int64_t i02 = 0; i02 < ne02; i02++) {
-                    id += rs * ir0;
-                    for (int64_t i01 = ir0; i01 < ir1; i01++) {
-                        for (int64_t i00 = 0; i00 < ne00; i00++) {
-                            const char * src0_ptr = (char *) src0->data + i00*nb00 + i01*nb01 + i02*nb02 + i03*nb03;
-                            memcpy(dst_ptr + id, src0_ptr, type_size);
-
-                            id += type_size;
+            // 对于量化类型，需要按 block 复制，而不是按元素
+            if (ggml_is_quantized(src0->type)) {
+                const size_t block_size = ggml_type_size(src0->type);
+                const int64_t n_blocks = ne00 / ggml_blck_size(src0->type);
+                const size_t rs_blocks = n_blocks * block_size;
+                
+                for (int64_t i03 = 0; i03 < ne03; i03++) {
+                    for (int64_t i02 = 0; i02 < ne02; i02++) {
+                        id += rs_blocks * ir0;
+                        for (int64_t i01 = ir0; i01 < ir1; i01++) {
+                            for (int64_t k00 = 0; k00 < n_blocks; k00++) {
+                                const char * src0_ptr = (char *) src0->data + k00*nb00 + i01*nb01 + i02*nb02 + i03*nb03;
+                                memcpy(dst_ptr + id, src0_ptr, block_size);
+                                id += block_size;
+                            }
                         }
+                        id += rs_blocks * (ne01 - ir1);
                     }
-                    id += rs * (ne01 - ir1);
+                }
+            } else {
+                for (int64_t i03 = 0; i03 < ne03; i03++) {
+                    for (int64_t i02 = 0; i02 < ne02; i02++) {
+                        id += rs * ir0;
+                        for (int64_t i01 = ir0; i01 < ir1; i01++) {
+                            for (int64_t i00 = 0; i00 < ne00; i00++) {
+                                const char * src0_ptr = (char *) src0->data + i00*nb00 + i01*nb01 + i02*nb02 + i03*nb03;
+                                memcpy(dst_ptr + id, src0_ptr, type_size);
+
+                                id += type_size;
+                            }
+                        }
+                        id += rs * (ne01 - ir1);
+                    }
                 }
             }
         }
@@ -1331,6 +1353,11 @@ void ggml_compute_forward_add(
         case GGML_TYPE_Q4_K:
         case GGML_TYPE_Q5_K:
         case GGML_TYPE_Q6_K:
+        case GGML_TYPE_Q16_SA:
+            {
+                // 调用通用的二元操作实现，内部已支持 Q16_SA 的量化加法
+                ggml_compute_forward_add_non_quantized(params, dst);
+            } break;
         case GGML_TYPE_TQ1_0:
         case GGML_TYPE_TQ2_0:
         case GGML_TYPE_IQ2_XXS:
@@ -3486,15 +3513,18 @@ static void ggml_compute_forward_soft_max_q(
     const int ir1 = MIN(ir0 + dr, nr);
 
     const int rows_to_process = ir1 - ir0;
-    float * wp = (float *) params->wdata + (nc * rows_to_process + CACHE_LINE_SIZE_F32) * ith;
+    // 使用最大可能的行数来计算每个线程的空间大小，确保内存分配一致
+    const int max_rows_per_thread = dr;
+    float * wp = (float *) params->wdata + (nc * max_rows_per_thread + CACHE_LINE_SIZE_F32) * ith;
     // float * wp = (float *) params->wdata + (nc + CACHE_LINE_SIZE_F32) * ith;
-    const size_t wp_size_per_thread = (nc * rows_to_process + CACHE_LINE_SIZE_F32) * sizeof(float);
+    const size_t wp_size_per_thread = (nc * max_rows_per_thread + CACHE_LINE_SIZE_F32) * sizeof(float);
     const size_t total_wp_size = wp_size_per_thread * nth;  // 所有线程的wp空间
     char * wp_q = NULL;
     const size_t nbw_q = ggml_type_size(GGML_TYPE_Q16_SA);
     const size_t row_size_q = ggml_row_size(GGML_TYPE_Q16_SA, nc);
     // const size_t thread_offset_q = ne01*ne02*ne03*ne00*sizeof(float)* 2;
-    const size_t total_q_size_per_thread = row_size_q * rows_to_process;
+    // 使用max_rows_per_thread而不是rows_to_process，确保每个线程分配的空间大小一致
+    const size_t total_q_size_per_thread = row_size_q * max_rows_per_thread;
     const size_t total_q_size = total_q_size_per_thread * nth;  // 所有线程的wp_q空间
 
     // 为每个线程分配独立的量化缓冲区空间，避免多线程竞态条件
@@ -3505,8 +3535,8 @@ static void ggml_compute_forward_soft_max_q(
     const size_t total_dp_q_size = dp_q_size_per_thread * nth;  // 所有线程的dp_q空间
     int64_t * dp_q = (int64_t *)((char *)params->wdata + total_wp_size + total_q_size + dp_q_size_per_thread * ith);
 
-    const bool use_f16 = (src1 && src1->type == GGML_TYPE_F16);
 
+    const bool use_f16 = (src1 && src1->type == GGML_TYPE_F16);
     if (src0->type != GGML_TYPE_Q16_SA) {
         for (int i1 = ir0; i1 < ir1; i1++) {
             float * sp = (float *)((char *) src0->data + i1*src0->nb[1]);
@@ -5398,12 +5428,152 @@ void ggml_compute_forward_permute(
 void ggml_compute_forward_transpose(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
-    // NOP
-    GGML_UNUSED(params);
-    GGML_UNUSED(dst);
+    const ggml_tensor * src0 = dst->src[0];
+
+    if (src0->type == GGML_TYPE_Q16_SA ) {
+        GGML_ASSERT(dst->type == src0->type);
+        GGML_ASSERT(ggml_is_contiguous(dst));
+
+        const int64_t ne00 = src0->ne[0];
+        const int64_t ne01 = src0->ne[1];
+        const int64_t ne02 = src0->ne[2];
+        const int64_t ne03 = src0->ne[3];
+
+        GGML_ASSERT(dst->ne[0] == ne01);
+        GGML_ASSERT(dst->ne[1] == ne00);
+        GGML_ASSERT(dst->ne[2] == ne02);
+        GGML_ASSERT(dst->ne[3] == ne03);
+
+        const int ith = params->ith;
+        const int nth = params->nth;
+
+        const int qk = QK16_SA;
+        const int64_t n_elements = ne00 * ne01 * ne02 * ne03;
+        GGML_ASSERT(n_elements % qk == 0);
+
+        const size_t nb00 = src0->nb[0];
+        const size_t nb01 = src0->nb[1];
+        const size_t nb02 = src0->nb[2];
+        const size_t nb03 = src0->nb[3];
+
+        const size_t nb0 = dst->nb[0];
+        const size_t nb1 = dst->nb[1];
+        const size_t nb2 = dst->nb[2];
+        const size_t nb3 = dst->nb[3];
+
+        const block_q16_SA * src_first = (const block_q16_SA *) src0->data;
+        const ggml_half unified_scale = src_first[0].scale;
+        const int16_t unified_zp = src_first[0].zero_point;
+
+        if (ith == 0) {
+            block_q16_SA * dst_q = (block_q16_SA *) dst->data;
+            for (int64_t i = 0; i < n_elements / qk; i++) {
+                dst_q[i].scale = unified_scale;
+                dst_q[i].zero_point = unified_zp;
+            }
+        }
+        ggml_barrier(params->threadpool);
+
+        const int64_t nr = ne01;
+        const int dr = (nr + nth - 1) / nth;
+        const int ir0 = dr * ith;
+        const int ir1 = MIN(ir0 + dr, nr);
+
+        for (int64_t i03 = 0; i03 < ne03; i03++) {
+            for (int64_t i02 = 0; i02 < ne02; i02++) {
+                for (int64_t i0_dst = ir0; i0_dst < ir1; i0_dst++) {
+                    for (int64_t i1_dst = 0; i1_dst < ne00; i1_dst++) {
+                        const int64_t src_i0 = i1_dst;
+                        const int64_t src_i1 = i0_dst;
+                        const int64_t src_i2 = i02;
+                        const int64_t src_i3 = i03;
+                        
+                        const int64_t src_block_i0 = src_i0 / qk;
+                        const int64_t src_elem_in_block = src_i0 % qk;
+                        const char * src_block_ptr = (const char *) src0->data 
+                            + src_block_i0 * nb00 
+                            + src_i1 * nb01 
+                            + src_i2 * nb02 
+                            + src_i3 * nb03;
+                        const block_q16_SA * src_block = (const block_q16_SA *) src_block_ptr;
+                        
+                        const int64_t dst_i0 = i0_dst;
+                        const int64_t dst_i1 = i1_dst;
+                        const int64_t dst_i2 = i02;
+                        const int64_t dst_i3 = i03;
+                        
+                        const int64_t dst_block_i0 = dst_i0 / qk;
+                        const int64_t dst_elem_in_block = dst_i0 % qk;
+                        char * dst_block_ptr = (char *) dst->data 
+                            + dst_block_i0 * nb0 
+                            + dst_i1 * nb1 
+                            + dst_i2 * nb2 
+                            + dst_i3 * nb3;
+                        block_q16_SA * dst_block = (block_q16_SA *) dst_block_ptr;
+                        
+                        dst_block->qs[dst_elem_in_block] = src_block->qs[src_elem_in_block];
+                    }
+                }
+            }
+        }
+    } else {
+        // NOP
+        GGML_UNUSED(params);
+        GGML_UNUSED(dst);
+    }
 }
 
 // ggml_compute_forward_get_rows
+
+// Q16_SA 到 Q16_SA 的直接复制（按 block）
+static void ggml_compute_forward_get_rows_q16_SA_direct(
+        const ggml_compute_params * params,
+              ggml_tensor * dst) {
+
+    const ggml_tensor * src0 = dst->src[0];
+    const ggml_tensor * src1 = dst->src[1];
+
+    GGML_TENSOR_BINARY_OP_LOCALS
+
+    const int64_t nc = ne00;
+    const int64_t nr = ggml_nelements(src1);
+
+    GGML_ASSERT(src0->type == dst->type);
+    GGML_ASSERT(src0->type == GGML_TYPE_Q16_SA);
+    
+    const int qk = QK16_SA;
+    const size_t block_size = ggml_type_size(src0->type);
+    const int64_t n_blocks_per_row = nc / qk;
+    const size_t row_size = n_blocks_per_row * block_size;
+
+    assert(ne0  == nc);
+    assert(ne02 == ne11);
+    assert(ggml_nrows(dst) == nr);
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    // rows per thread
+    const int dr = (nr + nth - 1)/nth;
+
+    // row range for this thread
+    const int ir0 = dr*ith;
+    const int ir1 = MIN(ir0 + dr, nr);
+
+    for (int64_t i = ir0; i < ir1; ++i) {
+        const int64_t i12 = i/(ne11*ne10);
+        const int64_t i11 = (i - i12*ne11*ne10)/ne10;
+        const int64_t i10 = (i - i12*ne11*ne10 - i11*ne10);
+        const int64_t i01 = *(int32_t *) ((char *) src1->data + i10*nb10 + i11*nb11 + i12*nb12);
+
+        GGML_ASSERT(i01 >= 0 && i01 < ne01);
+
+        // 直接按 block 复制，避免反量化
+        const char * src_row_ptr = (char *) src0->data + i01*nb01 + i11*nb02 + i12*nb03;
+        char * dst_row_ptr = (char *) dst->data + i10*nb1 + i11*nb2 + i12*nb3;
+        memcpy(dst_row_ptr, src_row_ptr, row_size);
+    }
+}
 
 static void ggml_compute_forward_get_rows_q(
         const ggml_compute_params * params,
@@ -5577,6 +5747,12 @@ void ggml_compute_forward_get_rows(
         ggml_tensor * dst) {
 
     const ggml_tensor * src0 = dst->src[0];
+
+    // 如果输入和输出都是 Q16_SA，直接按 block 复制，避免反量化
+    if (src0->type == GGML_TYPE_Q16_SA && dst->type == GGML_TYPE_Q16_SA) {
+        ggml_compute_forward_get_rows_q16_SA_direct(params, dst);
+        return;
+    }
 
     switch (src0->type) {
         case GGML_TYPE_Q4_0:
@@ -5962,7 +6138,7 @@ static void ggml_compute_forward_soft_max_f32(
         float       * mp_f32 = src1 ? (float       *)((char *) src1->data) + (i1%ne01)*ne00 : NULL;
 
         ggml_vec_cpy_f32  (nc, wp, sp);
-        ggml_vec_scale_f32(nc, wp, scale);
+        // ggml_vec_scale_f32(nc, wp, scale);
         if (mp_f32) {
             if (use_f16) {
                 for (int i = 0; i < nc; ++i) {
@@ -6001,22 +6177,27 @@ static void ggml_compute_forward_soft_max_f32(
 }
 
 void ggml_compute_forward_soft_max(
-        const ggml_compute_params * params,
-              ggml_tensor * dst) {
+    const ggml_compute_params * params,
+          ggml_tensor * dst) {
 
-    const ggml_tensor * src0 = dst->src[0];
+const ggml_tensor * src0 = dst->src[0];
 
-    switch (src0->type) {
-        case GGML_TYPE_F32:
-            {
-                ggml_compute_forward_soft_max_f32(params, dst);
-            } break;
-        default:
-            {
-                GGML_ABORT("fatal error");
-            }
-    }
+switch (dst->type) {
+    case GGML_TYPE_F32:
+        {
+            ggml_compute_forward_soft_max_f32(params, dst);
+        } break;
+    case GGML_TYPE_Q16_SA:
+        {
+            ggml_compute_forward_soft_max_q(params, dst);
+        } break;
+    default:
+        {
+            GGML_ABORT("fatal error");
+        }
 }
+}
+
 
 
 // ggml_compute_forward_soft_max_ext_back

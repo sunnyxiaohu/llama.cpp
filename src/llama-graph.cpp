@@ -875,14 +875,16 @@ ggml_tensor * llm_graph_context::build_rope_with_matrix(
     ggml_tensor * res = ggml_mul_mat(ctx0, rope_rot_matrices_precomputed, cur_rot_4d);
     // 设置 tensor 名称
     ggml_format_name(rope_rot_matrices_precomputed, "blk.%d.attn_rot_embd_%s.weight", il, qk_type);
+    ggml_format_name(res, "blk.%d.attn_rot_mulmat_%s", il, qk_type);
     // if (res->type == GGML_TYPE_F32) {
     //     struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_Q16_SA, 4, res->ne);
     //     res = ggml_cpy(ctx0, res, result_cpy);
     // }
-    if (res->type == GGML_TYPE_Q16_SA) {
-        struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, res->ne);
-        res = ggml_cpy(ctx0, res, result_cpy);
-    }
+    // allint comment below
+    // if (res->type == GGML_TYPE_Q16_SA) {
+    //     struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, res->ne);
+    //     res = ggml_cpy(ctx0, res, result_cpy);
+    // }
     
     // 将结果 reshape 回 [n_rot, n_head, n_tokens]
     ggml_tensor * result_rot = ggml_reshape_3d(ctx0, res, n_rot, n_head, n_tokens);
@@ -914,11 +916,11 @@ ggml_tensor * llm_graph_context::build_lora_mm(
           ggml_tensor * w,
           ggml_tensor * cur) const {
     ggml_tensor * res = ggml_mul_mat(ctx0, w, cur);
-
-    if (res->type == GGML_TYPE_Q16_SA) {
-        struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, res->ne);
-        res = ggml_cpy(ctx0, res, result_cpy);
-    }
+    // allint comment below
+    // if (res->type == GGML_TYPE_Q16_SA) {
+    //     struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, res->ne);
+    //     res = ggml_cpy(ctx0, res, result_cpy);
+    // }
     for (const auto & lora : *loras) {
         llama_adapter_lora_weight * lw = lora.first->get_weight(w);
         if (lw == nullptr) {
@@ -1018,10 +1020,10 @@ ggml_tensor * llm_graph_context::build_norm_lut(
         // cur = ggml_cpy(ctx0, cur, src0_cpy);
 
         cur = ggml_rms_norm_q(ctx0, cur, mw, lut, hparams.f_norm_rms_eps);
-
-        struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
-        cur = ggml_cpy(ctx0, cur, result_cpy);
-        // cur = ggml_rms_norm(ctx0, cur, hparams.f_norm_rms_eps);
+        //allint comment below
+        // struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
+        // cur = ggml_cpy(ctx0, cur, result_cpy);
+        
         return cur;
     }
 
@@ -1124,16 +1126,21 @@ ggml_tensor * llm_graph_context::build_ffn(
                         }
                     }
                 }
+                // for debug
+                // if (cur->type == GGML_TYPE_Q16_SA) {
+                //         struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
+                //         cur = ggml_cpy(ctx0, cur, result_cpy);
+                //     }
                 
                 // 如果包含 'act_fn' 的量化信息，使用 ggml_silu_q
                 if (has_act_fn_qinfo || cur->type == GGML_TYPE_Q4_SA || cur->type == GGML_TYPE_Q16_SA) {    
                     cur = ggml_silu_q(ctx0, cur);
                     cb(cur, "ffn_silu", il);
 
-                    if (cur->type == GGML_TYPE_Q16_SA) {
-                        struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
-                        cur = ggml_cpy(ctx0, cur, result_cpy);
-                    }
+                    // if (cur->type == GGML_TYPE_Q16_SA) {
+                    //     struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
+                    //     cur = ggml_cpy(ctx0, cur, result_cpy);
+                    // }
                     
                 }
                 else{
@@ -1180,8 +1187,40 @@ ggml_tensor * llm_graph_context::build_ffn(
     }
 
     if (gate && type_gate == LLM_FFN_PAR) {
+        //ggml_mul暂时没有实现对Q16_SA的支持，因此这里先将tmp（up）转换为fp32计算
+        // if (tmp->type == GGML_TYPE_Q16_SA ) {
+        //         struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, tmp->ne);
+        //         tmp = ggml_cpy(ctx0, tmp, result_cpy);
+        //     }
+        // if (cur->type == GGML_TYPE_Q16_SA ) {
+        //                 struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
+        //                 cur = ggml_cpy(ctx0, cur, result_cpy);
+        //             }
+        // if (cur->type == GGML_TYPE_F32 ) {
+        //         struct ggml_tensor * cur_cpy = ggml_new_tensor(ctx0, GGML_TYPE_Q16_SA, 4, cur->ne);
+                
+        //         // 设置量化信息到 cur_cpy（参考 KV cache 的 cpy_v 做法）
+        //         // ggml_cpy 会从 dst->src[1]->op_params 读取量化信息（cur_cpy 是 dst，即 dst->src[1]）
+        //         if (act_qinfos_by_name != nullptr) {
+        //             char cur_qinfo_name[128];
+        //             snprintf(cur_qinfo_name, sizeof(cur_qinfo_name), "blk.%d.ffn.dot.firstinput_act_fake_quant", il);
+                    
+        //             auto it = act_qinfos_by_name->find(cur_qinfo_name);
+        //             if (it != act_qinfos_by_name->end()) {
+        //                 const std::array<float, 2> & qinfo = it->second;
+        //                 // 直接设置 op_params 到 cur_cpy: [scale, zero_point]
+        //                 memcpy(cur_cpy->op_params, qinfo.data(), sizeof(float) * 2);
+        //             }
+        //         }
+                
+        //         cur = ggml_cpy(ctx0, cur, cur_cpy);
+        //     }
         cur = ggml_mul(ctx0, cur, tmp);
         cb(cur, "ffn_gate_par", il);
+        // if (cur->type == GGML_TYPE_Q16_SA) {
+        //         struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
+        //         cur = ggml_cpy(ctx0, cur, result_cpy);
+        //     }
     }
 
     if (down) {
@@ -1682,17 +1721,12 @@ ggml_tensor * llm_graph_context::build_attn_mha(
 
         cur = ggml_reshape_2d(ctx0, cur, cur->ne[0]*n_head, n_tokens);
     } else {
-        // 这里是当kvcache是Q16_SA或者Q4_SA时，转换为浮点之后再进行浮点的ggml_mul_mat计算，当全定点时这里就不需要数据类型转换了
-        // 全部算子全定点时注释掉这块代码，这块代码是为了测试仅kvcache量化的情况下增加的
-        if (k->type == GGML_TYPE_Q4_SA || k->type == GGML_TYPE_Q16_SA) {
-            struct ggml_tensor * k_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, k->ne);
-            k = ggml_cpy(ctx0, k, k_cpy);
-        }
         ggml_tensor * kq = ggml_mul_mat(ctx0, k, q);
+        ggml_format_name(kq, "blk.%d.kq_mul_mat", il);
 
         // note: this op tends to require high floating point range
         //       while for some models F16 is enough, for others it is not, so we default to F32 here
-        ggml_mul_mat_set_prec(kq, GGML_PREC_F32);
+        // ggml_mul_mat_set_prec(kq, GGML_PREC_F32);
 
         if (arch == LLM_ARCH_GROK) {
             // need to do the following:
@@ -1729,10 +1763,6 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         if (has_softmax_qinfo) {
             kq = ggml_soft_max_ext_q(ctx0, kq, kq_mask, kq_scale, hparams.f_max_alibi_bias);
             ggml_format_name(kq, "blk.%d.self_attn_softmax", il);
-            if (kq->type == GGML_TYPE_Q16_SA) {
-                struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, kq->ne);
-                kq = ggml_cpy(ctx0, kq, result_cpy);
-            }
         } else {
             kq = ggml_soft_max_ext(ctx0, kq, kq_mask, kq_scale, hparams.f_max_alibi_bias);
             ggml_format_name(kq, "blk.%d.self_attn_softmax", il);
@@ -1741,16 +1771,11 @@ ggml_tensor * llm_graph_context::build_attn_mha(
 
         if (!v_trans) {
             // note: avoid this branch
-            // 这里是当kvcache是Q16_SA或者Q4_SA时，转换为浮点之后再进行浮点的ggml_mul_mat计算，当全定点时这里就不需要数据类型转换了
-            // 全部算子全定点时注释掉这块代码，这块代码是为了测试仅kvcache量化的情况下增加的
-            if (v->type == GGML_TYPE_Q4_SA || v->type == GGML_TYPE_Q16_SA) {
-                struct ggml_tensor * v_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, v->ne);
-                v = ggml_cpy(ctx0, v, v_cpy);
-            }
             v = ggml_cont(ctx0, ggml_transpose(ctx0, v));
         }
-
+    
         ggml_tensor * kqv = ggml_mul_mat(ctx0, v, kq);
+        ggml_format_name(kqv, "blk.%d.kqv_mul_mat", il);
 
         // for MLA with the absorption optimization, we need to "decompress" from MQA back to MHA
         if (v_mla) {

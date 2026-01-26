@@ -13988,19 +13988,19 @@ void ggml_vec_dot_q16_SA_q16_SA(int n, void * s2, size_t bs, const void * GGML_R
 
     for (; ib < nb; ++ib) {
         int64_t sumi0 = 0;
-        int64_t bsum = 0;
-        int64_t csum = 0;
+        // int64_t bsum = 0;
+        // int64_t csum = 0;
 
         for (int j = 0; j < qk; ++j) {
-            const int v0 = x[ib].qs[j];
-            const int v1 = y[ib].qs[j];
+            const int v0 = x[ib].qs[j] - x[ib].zero_point;
+            const int v1 = y[ib].qs[j] - y[ib].zero_point;
             sumi0 += (v0 * v1);
-            bsum += v0;
-            csum += v1;
+            // bsum += v0;   
+            // csum += v1;
         }
 
-        int64_t sumi = sumi0 - (bsum * y[ib].zero_point) - (csum * x[ib].zero_point) + (qk * x[ib].zero_point * y[ib].zero_point);
-        suma += sumi;  // *GGML_FP16_TO_FP32(x[ib].scale)*GGML_FP16_TO_FP32(y[ib].scale);
+        // int64_t sumi = sumi0 - (bsum * y[ib].zero_point) - (csum * x[ib].zero_point) + (qk * x[ib].zero_point * y[ib].zero_point);
+        suma += sumi0;  // *GGML_FP16_TO_FP32(x[ib].scale)*GGML_FP16_TO_FP32(y[ib].scale);
     }
 
     // *s = sumf;

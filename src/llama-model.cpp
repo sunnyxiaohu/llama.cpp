@@ -7204,6 +7204,7 @@ struct llm_build_qwen3 : public llm_graph_context {
 
                 Qcur = build_norm_lut(Qcur, model.layers[il].attn_q_norm, NULL, model.lut_inv, LLM_NORM_RMS, il);
                 cb(Qcur, "Qcur_normed", il);
+                
 
                 // 只有当检测到有 rope 的量化信息时才使用旋转矩阵结合 matmul 的方式
                 if (has_rope_qinfo && rope_rot_matrices_precomputed != nullptr) {
@@ -7228,6 +7229,7 @@ struct llm_build_qwen3 : public llm_graph_context {
                 }
 
                 Kcur = build_norm_lut(Kcur, model.layers[il].attn_k_norm, NULL, model.lut_inv, LLM_NORM_RMS, il);
+
                 cb(Kcur, "Kcur_normed", il);
 
                 // 只有当检测到有 rope 的量化信息时才使用旋转矩阵结合 matmul 的方式
@@ -7260,6 +7262,7 @@ struct llm_build_qwen3 : public llm_graph_context {
                         model.layers[il].wo, model.layers[il].bo,
                         Qcur, Kcur, Vcur, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il, &model.act_qinfos_by_name);
             }
+            cb(cur, "attn_out", il);
 
             if (il == n_layer - 1) {
                 // skip computing output for unused tokens
@@ -7286,6 +7289,7 @@ struct llm_build_qwen3 : public llm_graph_context {
             cb(cur, "ffn_out", il);
 
             cur = ggml_add(ctx0, cur, ffn_inp);
+            cb(cur, "ffn_add", il);
 
             cur = build_cvec(cur, il);
             cb(cur, "l_out", il);
@@ -7295,7 +7299,6 @@ struct llm_build_qwen3 : public llm_graph_context {
         }
 
         cur = inpL;
-
         cur = build_norm_lut(cur,
                 model.output_norm, NULL, model.lut_inv,
                 LLM_NORM_RMS, -1);
@@ -7305,6 +7308,12 @@ struct llm_build_qwen3 : public llm_graph_context {
 
         // lm_head
         cur = build_lora_mm(model.output, cur);
+        cb(cur, "lm_head", -1);
+        // ggml_build_forward_expand(gf, cur);
+        if (cur->type == GGML_TYPE_Q16_SA) {
+                struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
+                cur = ggml_cpy(ctx0, cur, result_cpy);
+            }// lmhead的输出暂时还是保持浮点计算
 
         cb(cur, "result_output", -1);
         res->t_logits = cur;
