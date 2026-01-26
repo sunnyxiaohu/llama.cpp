@@ -567,7 +567,7 @@ void ggml_cuda_mul_mat_vec_q(
     
     ggml_cuda_pool_alloc<float> dst_f32_alloc(ctx.pool());
     float * dst_d;
-    if (dst->type == GGML_TYPE_Q16_SA && src0->type == GGML_TYPE_Q4_SA) {
+    if (dst->type == GGML_TYPE_Q16_SA && (src0->type == GGML_TYPE_Q4_SA) || (src0->type == GGML_TYPE_Q16_SA)) {
         dst_f32_alloc.alloc(ne0 * ne1 * ne2 * ne3);
         dst_d = dst_f32_alloc.get();
     } else {
@@ -601,7 +601,7 @@ void ggml_cuda_mul_mat_vec_q(
 
     const char * src1_q = nullptr;
     
-    if (dst->type == GGML_TYPE_Q16_SA && src0->type == GGML_TYPE_Q4_SA) {
+    if (dst->type == GGML_TYPE_Q16_SA && (src0->type == GGML_TYPE_Q4_SA) || (src0->type == GGML_TYPE_Q16_SA)) {
         const size_t nbytes_src1_q16_SA = ne13*ne12 * ne11*ne10_padded * sizeof(block_q16_SA)/QK16_SA;
         src1_q16_SA.alloc(nbytes_src1_q16_SA);
         

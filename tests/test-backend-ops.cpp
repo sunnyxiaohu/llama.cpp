@@ -563,12 +563,12 @@ struct test_case {
             if (err > ud->max_err) {
             // if (t1->op != GGML_OP_NONE) {
                 printf("[%s] NMSE = %.9f > %.9f \n", ggml_op_desc(t1), err, ud->max_err);
-                for (int i = 0; i < (int) f1.size(); i++) {
-                   printf("%5d %9.6f %9.6f, diff = %9.6f\n", i, f1[i], f2[i], f1[i] - f2[i]);
-                }
-                printf("\n");
+                // for (int i = 0; i < (int) f1.size(); i++) {
+                //    printf("%5d %9.6f %9.6f, diff = %9.6f\n", i, f1[i], f2[i], f1[i] - f2[i]);
+                // }
+                // printf("\n");
                 //exit(1);
-                // ud->ok = false;
+                ud->ok = false;
             }
             return true;
 
@@ -2079,50 +2079,50 @@ struct test_mul_mat : public test_case {
         // 默认随机初始化
         test_case::initialize_tensors(ctx);
 
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
-            const char * name = ggml_get_name(t);
-            std::vector<float> f1;
-            std::vector<float> f2;
-            if (!name) continue;
+        // for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+        //     const char * name = ggml_get_name(t);
+        //     std::vector<float> f1;
+        //     std::vector<float> f2;
+        //     if (!name) continue;
 
-            if (strcmp(name, "a") == 0) {
-                const int64_t k_dim = t->ne[0];
-                const int64_t m_dim = t->ne[1];
-                f1 = tensor_to_float(t);                
-                printf("init a (%d, %d) to\n", m_dim, k_dim);
-                for (int i = 0; i < m_dim; i++) {
-                    for (int j = 0; j < k_dim; j++) {
-                        printf("%9.6f ", f1[i*k_dim+j]);
-                    }
-                    printf("\n");                     
-                }
-                printf("\n");                
-            } else if (strcmp(name, "b") == 0) {
-                const int64_t k_dim = t->ne[0];
-                const int64_t n_dim = t->ne[1];
-                f2 = tensor_to_float(t);
-                printf("init b (%d, %d) to\n", k_dim, n_dim);
-                for (int i = 0; i < n_dim; i++) {
-                    for (int j = 0; j < k_dim; j++) {
-                        printf("%9.6f ", f2[i*k_dim+j]);
-                    }
-                    printf("\n");
-                }
-                printf("\n");
-            } else if (strcmp(name, "out") == 0) {
-                const int64_t n_dim = t->ne[0];
-                const int64_t m_dim = t->ne[1];
-                f2 = tensor_to_float(t);
-                printf("init out (%d, %d) to\n", m_dim, n_dim);
-                for (int i = 0; i < m_dim; i++) {
-                    for (int j = 0; j < n_dim; j++) {
-                        printf("%9.6f ", f2[i*n_dim+j]);
-                    }
-                    printf("\n");
-                }
-                printf("\n");
-            }
-        }
+        //     if (strcmp(name, "a") == 0) {
+        //         const int64_t k_dim = t->ne[0];
+        //         const int64_t m_dim = t->ne[1];
+        //         f1 = tensor_to_float(t);                
+        //         printf("init a (%d, %d) to\n", m_dim, k_dim);
+        //         for (int i = 0; i < m_dim; i++) {
+        //             for (int j = 0; j < k_dim; j++) {
+        //                 printf("%9.6f ", f1[i*k_dim+j]);
+        //             }
+        //             printf("\n");                     
+        //         }
+        //         printf("\n");                
+        //     } else if (strcmp(name, "b") == 0) {
+        //         const int64_t k_dim = t->ne[0];
+        //         const int64_t n_dim = t->ne[1];
+        //         f2 = tensor_to_float(t);
+        //         printf("init b (%d, %d) to\n", k_dim, n_dim);
+        //         for (int i = 0; i < n_dim; i++) {
+        //             for (int j = 0; j < k_dim; j++) {
+        //                 printf("%9.6f ", f2[i*k_dim+j]);
+        //             }
+        //             printf("\n");
+        //         }
+        //         printf("\n");
+        //     } else if (strcmp(name, "out") == 0) {
+        //         const int64_t n_dim = t->ne[0];
+        //         const int64_t m_dim = t->ne[1];
+        //         f2 = tensor_to_float(t);
+        //         printf("init out (%d, %d) to\n", m_dim, n_dim);
+        //         for (int i = 0; i < m_dim; i++) {
+        //             for (int j = 0; j < n_dim; j++) {
+        //                 printf("%9.6f ", f2[i*n_dim+j]);
+        //             }
+        //             printf("\n");
+        //         }
+        //         printf("\n");
+        //     }
+        // }
 
         // 当 A 为 Q4_SA、B 为 F32 时，需要处理 b 的量化参数和 out 的初始化
         if (!(type_a == GGML_TYPE_Q4_SA || type_a == GGML_TYPE_Q16_SA) || type_b != GGML_TYPE_F32) {
@@ -4424,11 +4424,23 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 64,  2, 1024, { 1,  1}, {1, 1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 64,  16, 256, { 1,  1}, {1, 1}));
     // debug
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  32, 32, { 1,  1}, {1, 1}));
-    // test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 64,  64, 256, { 1,  1}, {1, 1}));
-    // test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 64,  70, 256, { 1,  1}, {1, 1}));
-    // test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 64,  2, 1024, { 1,  1}, {1, 1}));
-    // test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 64,  16, 256, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  1, 64, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  1, 128, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  1, 256, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  32, 64, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  2, 64, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  100, 64, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 64,  100, 64, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 256,  1024, 32, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  2, 128, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  2, 256, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  8, 256, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  8, 1024, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  10, 32, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  10, 64, { 1,  1}, {1, 1})); // ok above
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  10, 256, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 64,  10, 1024, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 256,  1024, 32, { 1,  1}, {1, 1}));
 
 #if 1
     for (ggml_type type_a : base_types) {
