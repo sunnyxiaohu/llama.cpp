@@ -266,6 +266,13 @@ class TensorNameMap:
             "transformer.h.{bid}.attn.rotary_emb.inv_freq",            # codeshell
         ),
         
+        MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL1: (
+            "model.layers.{bid}.self_attn.matmul1",            # qwen3
+        ),
+        
+        MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL2: (
+            "model.layers.{bid}.self_attn.matmul2",            # qwen3
+        ),
         MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL3: (
             "model.layers.{bid}.self_attn.matmul3",            # qwen3
         ),
@@ -374,6 +381,9 @@ class TensorNameMap:
         MODEL_TENSOR.FFN_ACT: (
             "transformer.blocks.{bid}.ffn.act",  # mpt
             "model.layers.{bid}.mlp.ffn.act",  # qwen3
+            "model.layers.{bid}.mlp.dot",  # qwen3  
+            "model.layers.{bid}.add1",  # qwen3
+            "model.layers.{bid}.add2",  # qwen3
         ),
 
         # Feed-forward gate

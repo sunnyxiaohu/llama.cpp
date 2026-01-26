@@ -376,6 +376,8 @@ class MODEL_TENSOR(IntEnum):
     ATTN_OUT_NORM        = auto()
     ATTN_POST_NORM       = auto()
     ATTN_ROT_EMBD        = auto()
+    ATTN_ROT_EMBD_MAT_MUL1        = auto()
+    ATTN_ROT_EMBD_MAT_MUL2        = auto()
     ATTN_ROT_EMBD_MAT_MUL3        = auto()
     ATTN_ROT_EMBD_MAT_MUL4        = auto()
     FFN_GATE_INP         = auto()
@@ -386,6 +388,9 @@ class MODEL_TENSOR(IntEnum):
     FFN_GATE             = auto()
     FFN_DOWN             = auto()
     FFN_UP               = auto()
+    FFN_DOT              = auto()
+    FFN_INP              = auto()
+    FFN_ADD              = auto()
     FFN_ACT              = auto()
     FFN_NORM_EXP         = auto()
     FFN_GATE_EXP         = auto()
@@ -657,6 +662,8 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
     MODEL_TENSOR.ATTN_SOFTMAX:              "blk.{bid}.attn_softmax",
     MODEL_TENSOR.ATTN_OUT:                  "blk.{bid}.attn_output",
     MODEL_TENSOR.ATTN_ROT_EMBD:             "blk.{bid}.attn_rot_embd",
+    MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL1:             "blk.{bid}.kq_mul_mat",
+    MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL2:             "blk.{bid}.kqv_mul_mat",
     MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL3:             "blk.{bid}.attn_rot_embd_q",
     MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL4:             "blk.{bid}.attn_rot_embd_k",
     MODEL_TENSOR.ATTN_Q_NORM:               "blk.{bid}.attn_q_norm",
@@ -675,6 +682,9 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
     MODEL_TENSOR.FFN_DOWN_SHEXP:            "blk.{bid}.ffn_down_shexp",
     MODEL_TENSOR.FFN_UP_SHEXP:              "blk.{bid}.ffn_up_shexp",
     MODEL_TENSOR.FFN_ACT:                   "blk.{bid}.ffn", #这里是mlp的激活？，名字为啥不叫ffn_act
+    MODEL_TENSOR.FFN_INP:                   "blk.{bid}.ffn_inp", 
+    MODEL_TENSOR.FFN_ADD:                   "blk.{bid}.ffn_add", 
+    MODEL_TENSOR.FFN_DOT:                   "blk.{bid}.ffn_dot", 
     MODEL_TENSOR.FFN_NORM_EXP:              "blk.{bid}.ffn_norm_exps",
     MODEL_TENSOR.FFN_GATE_EXP:              "blk.{bid}.ffn_gate_exps",
     MODEL_TENSOR.FFN_DOWN_EXP:              "blk.{bid}.ffn_down_exps",
@@ -1250,6 +1260,11 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
         MODEL_TENSOR.FFN_DOWN,
         MODEL_TENSOR.FFN_UP,
         MODEL_TENSOR.FFN_ACT,
+        MODEL_TENSOR.FFN_DOT,
+        MODEL_TENSOR.FFN_INP,
+        MODEL_TENSOR.FFN_ADD,
+        MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL1,
+        MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL2,
         MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL3,
         MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL4,
         MODEL_TENSOR.ATTN_SOFTMAX,
