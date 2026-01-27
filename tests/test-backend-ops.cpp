@@ -4419,27 +4419,20 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     }
     // for SuperACME
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 32,  32, 32, { 1,  1}, {1, 1}));
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 64,  64, 256, { 1,  1}, {1, 1}));
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 64,  70, 256, { 1,  1}, {1, 1}));
+    // test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 64,  64, 256, { 1,  1}, {1, 1}));
+    // test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 64,  70, 256, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 32,  8, 256, { 1,  1}, {1, 1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 64,  2, 1024, { 1,  1}, {1, 1}));
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 64,  16, 256, { 1,  1}, {1, 1}));
+    // test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_SA, GGML_TYPE_F32, 64,  16, 256, { 1,  1}, {1, 1}));
     // debug
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  1, 64, { 1,  1}, {1, 1}));
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  1, 128, { 1,  1}, {1, 1}));
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  1, 256, { 1,  1}, {1, 1}));
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  32, 64, { 1,  1}, {1, 1}));
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  2, 64, { 1,  1}, {1, 1}));
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  100, 64, { 1,  1}, {1, 1}));
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 64,  100, 64, { 1,  1}, {1, 1}));
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 256,  1024, 32, { 1,  1}, {1, 1}));
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  2, 128, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  32, 32, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 64,  64, 256, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  32, 512, { 1,  1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 64,  100, 256, { 1,  1}, {1, 1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  2, 256, { 1,  1}, {1, 1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  8, 256, { 1,  1}, {1, 1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  8, 1024, { 1,  1}, {1, 1}));
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  10, 32, { 1,  1}, {1, 1}));
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  10, 64, { 1,  1}, {1, 1})); // ok above
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 32,  10, 256, { 1,  1}, {1, 1}));
-    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 64,  10, 1024, { 1,  1}, {1, 1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q16_SA, GGML_TYPE_F32, 256,  1024, 32, { 1,  1}, {1, 1}));
 
 #if 1

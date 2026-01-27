@@ -50,10 +50,10 @@ template <int vdr> static __device__ __forceinline__ float vec_dot_q4_0_q8_1_imp
 template <int vdr> static __device__ __forceinline__ float vec_dot_q4_SA_q16_SA_impl(
     const int * __restrict__ v, const int * __restrict__ u,
     const float d4, const float d16, const int16_t & zp16) {
-
+    
     int sumi = 0;
     int sumq4 = 0;
-
+    
     // v[] 和 u[] 都是交错布局（匹配 Q4_SA 的存储方式）：
     // v[i] 包含 8 个交错的 q4 值，对应元素索引 4*i, 4*i+16, 4*i+1, 4*i+17, ...
     // u[4*i+j] 包含 2 个交错的 q16 值，排列方式与 v[] 匹配
@@ -64,7 +64,7 @@ template <int vdr> static __device__ __forceinline__ float vec_dot_q4_SA_q16_SA_
 
 #pragma unroll
     for (int i = 0; i < vdr; ++i) {
-        // v[i] 包含 8 个交错的 q4 值
+        // // v[i] 包含 8 个交错的 q4 值
         const int q4_0 = ((v[i] >>  0) & 0xF) - 8;
         const int q4_1 = ((v[i] >>  4) & 0xF) - 8;
         const int q4_2 = ((v[i] >>  8) & 0xF) - 8;
@@ -74,7 +74,7 @@ template <int vdr> static __device__ __forceinline__ float vec_dot_q4_SA_q16_SA_
         const int q4_6 = ((v[i] >> 24) & 0xF) - 8;
         const int q4_7 = ((v[i] >> 28) & 0xF) - 8;
 
-        // u[4*i+j] 包含 2 个交错的 q16 值（与 v[i] 的布局匹配）
+        // // u[4*i+j] 包含 2 个交错的 q16 值（与 v[i] 的布局匹配）
         const int16_t q16_0 = (int16_t)(u[4*i+0] & 0xFFFF);
         const int16_t q16_1 = (int16_t)(u[4*i+0] >> 16);
         const int16_t q16_2 = (int16_t)(u[4*i+1] & 0xFFFF);
