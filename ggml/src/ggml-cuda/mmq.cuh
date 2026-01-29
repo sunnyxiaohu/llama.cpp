@@ -63,13 +63,13 @@ struct block_q16_SA_mmq {
     // The y float data is first grouped as blocks of 128 values.
     // 原来的每四个块组成一个大块
     float scale[4];       // 块的缩放因子
-    int16_t zero_point[4]; // 块的零点值, 方便序号对齐 
+    int zero_point[4]; // 块的零点值, 用int表示，方便序号对齐 
     int16_t qs[4*QK16_SA]; // 128 values quantized to 16 bit each
 };
 
 // static_assert(sizeof(block_q16_SA_mmq) == 4*sizeof(int16_t)*(1+QK16_SA) + 4*sizeof(float), "Unexpected block_q16_SA_mmq size");
-static_assert(sizeof(block_q16_SA_mmq) == 4*sizeof(int16_t)*QK16_SA + 4*sizeof(float) + 4*sizeof(int16_t), "Unexpected block_q16_SA_mmq size");
-static_assert(sizeof(block_q16_SA_mmq) == 4*sizeof(block_q16_SA) + 8 , "Unexpected block_q16_SA_mmq size");
+static_assert(sizeof(block_q16_SA_mmq) == 4*sizeof(int16_t)*QK16_SA + 4*sizeof(float) + 4*sizeof(int), "Unexpected block_q16_SA_mmq size");
+static_assert(sizeof(block_q16_SA_mmq) == 4*sizeof(block_q16_SA) + 16 , "Unexpected block_q16_SA_mmq size");
 // static_assert(sizeof(block_q16_SA_mmq) == 280, "Unexpected block_q16_SA_mmq size");
 
 static mmq_q8_1_ds_layout mmq_get_q8_1_ds_layout(const ggml_type type_x) {
@@ -181,7 +181,7 @@ static constexpr __device__ int get_mmq_y_device() {
 #define MMQ_DP4A_TXS_Q4_K    tile_x_sizes{mmq_y*WARP_SIZE   + mmq_y, mmq_y*WARP_SIZE/QI4_K,                     mmq_y*WARP_SIZE/8 + mmq_y/8}
 #define MMQ_DP4A_TXS_Q5_K    tile_x_sizes{mmq_y*WARP_SIZE*2 + mmq_y, mmq_y*WARP_SIZE/QI5_K   + mmq_y/QI5_K,     mmq_y*WARP_SIZE/8 + mmq_y/8}
 #define MMQ_DP4A_TXS_Q6_K    tile_x_sizes{mmq_y*WARP_SIZE*2 + mmq_y, mmq_y*WARP_SIZE/QI6_K   + mmq_y/QI6_K,     mmq_y*WARP_SIZE/8 + mmq_y/8}
-#define MMQ_DP4A_TXS_Q16_SA  tile_x_sizes{mmq_y*WARP_SIZE*4 + mmq_y, mmq_y*WARP_SIZE*4/QI16_SA  + mmq_y/(QI16_SA/4),  mmq_y*WARP_SIZE*2/QI16_SA  + mmq_y/(QI16_SA/2)} // zero_point用sc表示
+#define MMQ_DP4A_TXS_Q16_SA  tile_x_sizes{mmq_y*WARP_SIZE*4 + mmq_y, mmq_y*WARP_SIZE*4/QI16_SA  + mmq_y/(QI16_SA/4),  mmq_y*WARP_SIZE*4/QI16_SA  + mmq_y/(QI16_SA/4)} // zero_point用sc表示
 
 static constexpr __host__ __device__ tile_x_sizes mmq_get_dp4a_tile_x_sizes(ggml_type type, int mmq_y) {
     switch (type) {
@@ -246,8 +246,11 @@ static constexpr __host__ __device__ int mmq_get_mma_tile_x_k(ggml_type type) {
 }
 
 #define MMQ_TILE_Y_K (WARP_SIZE + WARP_SIZE/QI8_1)
-#define MMQ_TILE_Y_K_SA (2*WARP_SIZE + 2*WARP_SIZE/QI16_SA + WARP_SIZE/QI16_SA)
+#define MMQ_TILE_Y_K_SA (2*WARP_SIZE + 2*WARP_SIZE/QI16_SA + 2*WARP_SIZE/QI16_SA)
 #define MMQ_TILE_Y_K_Q16_SA (sizeof(block_q16_SA_mmq) / sizeof(int))
+
+static_assert(sizeof(block_q8_1_mmq) == 4*MMQ_TILE_Y_K, "block_q8_1_mmq size mismatch");
+static_assert(sizeof(block_q16_SA_mmq) == 4*MMQ_TILE_Y_K_SA, "block_q16_SA_mmq size mismatch");
 
 static int mmq_get_granularity_host(const int mmq_x, const int cc) {
     return new_mma_available(cc) && mmq_x >= 48 ? 16 : 8;
@@ -368,7 +371,7 @@ template <int mmq_y, int nwarps, bool need_check> static __device__ __forceinlin
     constexpr tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(GGML_TYPE_Q16_SA, mmq_y);
     int   * x_qs = (int   *)  x_tile;
     float * x_df = (float *) (x_qs + txs.qs);
-    int16_t * x_zp   = (int16_t *) (x_df + txs.dm);
+    int * x_zp   = (int *) (x_df + txs.dm);
 
     const int kbx  = threadIdx.x / QI16_SA;
     const int kqsx = threadIdx.x % QI16_SA;
@@ -791,12 +794,12 @@ static __device__ __forceinline__ void vec_dot_q4_SA_q16_SA_dp4a(
     constexpr tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(GGML_TYPE_Q4_SA, mmq_y);
     const int   * x_qs = (const int   *) x;
     const float * x_df = (const float *) (x_qs + txs.qs);
-    const int   * y_qs = (const int   *) (y + 6);
-    const int16_t * y_zp  = (const int16_t  *) (y + 4);
+    const int   * y_qs = (const int   *) (y + 8);
+    const int * y_zp  = (const int  *) (y + 4);
     const float * y_df = (const float *) y;
 
 
-    for (int k01 = 0; k01 < 2*WARP_SIZE; k01 += QR4_SA*VDR_Q4_SA_Q16_SA_MMQ) {
+    for (int k01 = 0; k01 < 2*WARP_SIZE; k01 += 4*VDR_Q4_SA_Q16_SA_MMQ) { // 每次处理VDR_Q4_SA_Q16_SA_MMQ*4个int(QR4_SA/Q16_SA=4)
         const int k0 = k00 + k01;
 
 #pragma unroll
@@ -806,7 +809,7 @@ static __device__ __forceinline__ void vec_dot_q4_SA_q16_SA_dp4a(
 #pragma unroll
             for (int i0 = 0; i0 < mmq_y; i0 += WARP_SIZE) {
                 const int i = i0 + threadIdx.x;
-                const int kyqs = QI16_SA * ((k01/4) / (QI16_SA/4)) + (k01/4) % (QI16_SA/4);
+                const int kyqs = 0; // QI16_SA * ((k01/4) / (QI16_SA/4)) + (k01/4) % (QI16_SA/4);
                 
                 // u[] 存储 16 个 int，按交错顺序填充以匹配 Q4_SA 的存储方式
                 // Q4_SA 存储: qs[j] = {A[j], A[j+16]}，即低4位是元素j，高4位是元素j+16
@@ -816,15 +819,16 @@ static __device__ __forceinline__ void vec_dot_q4_SA_q16_SA_dp4a(
 
 #pragma unroll
                 for (int l = 0; l < VDR_Q4_SA_Q16_SA_MMQ; ++l) {
-                    u[4*l+0] = y_qs[j*MMQ_TILE_Y_K_SA + kyqs +  l];
-                    u[4*l+1] = y_qs[j*MMQ_TILE_Y_K_SA + kyqs + (l + QI4_SA)];
-                    u[4*l+2] = y_qs[j*MMQ_TILE_Y_K_SA + kyqs + (l + 2*QI4_SA)];
-                    u[4*l+3] = y_qs[j*MMQ_TILE_Y_K_SA + kyqs + (l + 3*QI4_SA)];
-                }
+                    u[4*l+0] = y_qs[j*MMQ_TILE_Y_K_SA + kyqs +  2*l];
+                    u[4*l+1] = y_qs[j*MMQ_TILE_Y_K_SA + kyqs + (2*l + 1)];
+                    u[4*l+2] = y_qs[j*MMQ_TILE_Y_K_SA + kyqs + (2*l + 8)];
+                    u[4*l+3] = y_qs[j*MMQ_TILE_Y_K_SA + kyqs + (2*l + 9)];
+                } // 存在溢出(序号和数值，序号重复计算)？从单元测试来看：x读取应该没问题，看y的
                 sum[j0/nwarps*mmq_y/WARP_SIZE + i0/WARP_SIZE] += vec_dot_q4_SA_q16_SA_impl<VDR_Q4_SA_Q16_SA_MMQ>
-                    (&x_qs[i*(WARP_SIZE + 1) + k0/QR4_SA], u,
-                     x_df[i*(WARP_SIZE/QI16_SA) + i/(QI16_SA) + k0/(QI16_SA*QR4_SA)], y_df[j*MMQ_TILE_Y_K_SA + (k0/QI16_SA) % (2*WARP_SIZE/QI16_SA)],
-                     y_zp[j*MMQ_TILE_Y_K_SA + (k0/QI16_SA) % (2*WARP_SIZE/QI16_SA)]);
+                    (&x_qs[i*(WARP_SIZE + 1) + k0/4], u,
+                     x_df[i*(WARP_SIZE/QI4_SA) + i/(QI4_SA) + k0/(4*QI4_SA)], y_df[0], y_zp[0]);
+                    //  y_df[j*MMQ_TILE_Y_K_SA + (k0/QI16_SA) % (2*WARP_SIZE/QI16_SA)],
+                    //  y_zp[j*MMQ_TILE_Y_K_SA + (k0/QI16_SA) % (2*WARP_SIZE/QI16_SA)]);
                 // for (int l = 0; l < VDR_Q4_SA_Q16_SA_MMQ; ++l) {
                 //     // kb 是 k01 块内的元素偏移基址（每 l 处理 4 个交错对）
                 //     const int kb = k01 * 4 + 4 * l;
@@ -876,9 +880,9 @@ static __device__ __forceinline__ void vec_dot_q16_SA_q16_SA_dp4a(
     constexpr tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(GGML_TYPE_Q16_SA, mmq_y);
     const int   * x_qs = (const int   *) x;
     const float * x_df = (const float *) (x_qs + txs.qs);
-    const int16_t * x_zp  = (const int16_t  *) (x_df + txs.dm);
-    const int   * y_qs = (const int   *) (y + 6);
-    const int16_t * y_zp  = (const int16_t  *) (y + 4);
+    const int * x_zp  = (const int  *) (x_df + txs.dm);
+    const int   * y_qs = (const int   *) (y + 8);
+    const int * y_zp  = (const int  *) (y + 4);
     const float * y_df = (const float *) y;
 
 // #pragma unroll

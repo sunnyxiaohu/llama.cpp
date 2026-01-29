@@ -49,10 +49,10 @@ template <int vdr> static __device__ __forceinline__ float vec_dot_q4_0_q8_1_imp
 // q4_SA 与 q16_SA 的向量点积实现
 template <int vdr> static __device__ __forceinline__ float vec_dot_q4_SA_q16_SA_impl(
     const int * __restrict__ v, const int * __restrict__ u,
-    const float d4, const float d16, const int16_t & zp16) {
+    const float d4, const float d16, const int & zp16) {
     
-    int sumi = 0;
-    int sumq4 = 0;
+    int64_t sumi = 0;
+    int64_t sumq4 = 0;
     
     // v[] 和 u[] 都是交错布局（匹配 Q4_SA 的存储方式）：
     // v[i] 包含 8 个交错的 q4 值，对应元素索引 4*i, 4*i+16, 4*i+1, 4*i+17, ...
@@ -66,30 +66,30 @@ template <int vdr> static __device__ __forceinline__ float vec_dot_q4_SA_q16_SA_
     for (int i = 0; i < vdr; ++i) {
         // // v[i] 包含 8 个交错的 q4 值
         const int q4_0 = ((v[i] >>  0) & 0xF) - 8;
-        const int q4_1 = ((v[i] >>  4) & 0xF) - 8;
-        const int q4_2 = ((v[i] >>  8) & 0xF) - 8;
-        const int q4_3 = ((v[i] >> 12) & 0xF) - 8;
-        const int q4_4 = ((v[i] >> 16) & 0xF) - 8;
-        const int q4_5 = ((v[i] >> 20) & 0xF) - 8;
-        const int q4_6 = ((v[i] >> 24) & 0xF) - 8;
-        const int q4_7 = ((v[i] >> 28) & 0xF) - 8;
+        const int q4_16 = ((v[i] >>  4) & 0xF) - 8;
+        const int q4_1 = ((v[i] >>  8) & 0xF) - 8;
+        const int q4_17 = ((v[i] >> 12) & 0xF) - 8;
+        const int q4_2 = ((v[i] >> 16) & 0xF) - 8;
+        const int q4_18 = ((v[i] >> 20) & 0xF) - 8;
+        const int q4_3 = ((v[i] >> 24) & 0xF) - 8;
+        const int q4_19 = ((v[i] >> 28) & 0xF) - 8;
 
         // // u[4*i+j] 包含 2 个交错的 q16 值（与 v[i] 的布局匹配）
-        const int16_t q16_0 = (int16_t)(u[4*i+0] & 0xFFFF);
-        const int16_t q16_1 = (int16_t)(u[4*i+0] >> 16);
-        const int16_t q16_2 = (int16_t)(u[4*i+1] & 0xFFFF);
-        const int16_t q16_3 = (int16_t)(u[4*i+1] >> 16);
-        const int16_t q16_4 = (int16_t)(u[4*i+2] & 0xFFFF);
-        const int16_t q16_5 = (int16_t)(u[4*i+2] >> 16);
-        const int16_t q16_6 = (int16_t)(u[4*i+3] & 0xFFFF);
-        const int16_t q16_7 = (int16_t)(u[4*i+3] >> 16);
+        const int16_t q16_0 = (int16_t)(u[4*i+0] & 0xFFFF); // 0
+        const int16_t q16_1 = (int16_t)(u[4*i+0] >> 16); // 2
+        const int16_t q16_2 = (int16_t)(u[4*i+1] & 0xFFFF); // 4
+        const int16_t q16_3 = (int16_t)(u[4*i+1] >> 16); // 6
+        const int16_t q16_16 = (int16_t)(u[4*i+2] & 0xFFFF);
+        const int16_t q16_17 = (int16_t)(u[4*i+2] >> 16);
+        const int16_t q16_18 = (int16_t)(u[4*i+3] & 0xFFFF);
+        const int16_t q16_19 = (int16_t)(u[4*i+3] >> 16);
 
         // 点积
         sumi += q4_0 * q16_0 + q4_1 * q16_1 + q4_2 * q16_2 + q4_3 * q16_3;
-        sumi += q4_4 * q16_4 + q4_5 * q16_5 + q4_6 * q16_6 + q4_7 * q16_7;
+        sumi += q4_16 * q16_16 + q4_17 * q16_17 + q4_18 * q16_18 + q4_19 * q16_19;
 
         // 累加 q4 值用于零点调整
-        sumq4 += q4_0 + q4_1 + q4_2 + q4_3 + q4_4 + q4_5 + q4_6 + q4_7;
+        sumq4 += q4_0 + q4_1 + q4_2 + q4_3 + q4_16 + q4_17 + q4_18 + q4_19;
     }
 
     // Q4_SA: x = d4 * (q4 - 8)
@@ -104,7 +104,7 @@ template <int vdr> static __device__ __forceinline__ float vec_dot_q4_SA_q16_SA_
 // q16_SA 与 q16_SA 的向量点积实现
 template <int vdr> static __device__ __forceinline__ float vec_dot_q16_SA_q16_SA_impl(
     const int * __restrict__ v, const int * __restrict__ u,
-    const float d16_0, const float d16, const int16_t & zp16_0, const int16_t & zp16) {
+    const float d16_0, const float d16, const int & zp16_0, const int & zp16) {
 
     int64_t sumi = 0;
     int64_t sumq16_0 = 0;
@@ -671,21 +671,21 @@ static __device__ __forceinline__ float vec_dot_q4_SA_q16_SA(
         // Read linear q16 values and interleave to match q4 layout
         // Need elements: kb+0, kb+16, kb+1, kb+17, kb+2, kb+18, kb+3, kb+19
         // get_int_b4(qs, j) returns qs[2*j] and qs[2*j+1]
-        const int y0 = get_int_b4(bq16_SA->qs, kb/2);      // {qs[kb], qs[kb+1]}
-        const int y1 = get_int_b4(bq16_SA->qs, kb/2 + 1);  // {qs[kb+2], qs[kb+3]}
-        const int y8 = get_int_b4(bq16_SA->qs, kb/2 + 8);  // {qs[kb+16], qs[kb+17]}
-        const int y9 = get_int_b4(bq16_SA->qs, kb/2 + 9);  // {qs[kb+18], qs[kb+19]}
+        u[4*i+0] = get_int_b4(bq16_SA->qs, kb/2);      // {qs[kb], qs[kb+1]}
+        u[4*i+1] = get_int_b4(bq16_SA->qs, kb/2 + 1);  // {qs[kb+2], qs[kb+3]}
+        u[4*i+2] = get_int_b4(bq16_SA->qs, kb/2 + 8);  // {qs[kb+16], qs[kb+17]}
+        u[4*i+3] = get_int_b4(bq16_SA->qs, kb/2 + 9);  // {qs[kb+18], qs[kb+19]}
         
-        // Interleave: u[4*i+j] = {B[kb+j], B[kb+j+16]}
-        const uint32_t y0u = (uint32_t) y0;
-        const uint32_t y1u = (uint32_t) y1;
-        const uint32_t y8u = (uint32_t) y8;
-        const uint32_t y9u = (uint32_t) y9;
+        // // Interleave: u[4*i+j] = {B[kb+j], B[kb+j+16]}
+        // const uint32_t y0u = (uint32_t) y0;
+        // const uint32_t y1u = (uint32_t) y1;
+        // const uint32_t y8u = (uint32_t) y8;
+        // const uint32_t y9u = (uint32_t) y9;
 
-        u[4*i+0] = (int)((y0u & 0xFFFFu) | ((y8u & 0xFFFFu) << 16));                 // {B[kb+0], B[kb+16]}
-        u[4*i+1] = (int)(((y0u >> 16) & 0xFFFFu) | (((y8u >> 16) & 0xFFFFu) << 16)); // {B[kb+1], B[kb+17]}
-        u[4*i+2] = (int)((y1u & 0xFFFFu) | ((y9u & 0xFFFFu) << 16));                 // {B[kb+2], B[kb+18]}
-        u[4*i+3] = (int)(((y1u >> 16) & 0xFFFFu) | (((y9u >> 16) & 0xFFFFu) << 16)); // {B[kb+3], B[kb+19]}
+        // u[4*i+0] = (int)((y0u & 0xFFFFu) | ((y8u & 0xFFFFu) << 16));                 // {B[kb+0], B[kb+16]}
+        // u[4*i+1] = (int)(((y0u >> 16) & 0xFFFFu) | (((y8u >> 16) & 0xFFFFu) << 16)); // {B[kb+1], B[kb+17]}
+        // u[4*i+2] = (int)((y1u & 0xFFFFu) | ((y9u & 0xFFFFu) << 16));                 // {B[kb+2], B[kb+18]}
+        // u[4*i+3] = (int)(((y1u >> 16) & 0xFFFFu) | (((y9u >> 16) & 0xFFFFu) << 16)); // {B[kb+3], B[kb+19]}
     }
 
     return vec_dot_q4_SA_q16_SA_impl<VDR_Q4_SA_Q16_SA_MMVQ>(v, u, __half2float(bq4_SA->scale), __half2float(bq16_SA->scale), bq16_SA->zero_point);
