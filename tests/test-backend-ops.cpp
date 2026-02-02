@@ -567,8 +567,8 @@ struct test_case {
                 //    printf("%5d %9.6f %9.6f, diff = %9.6f\n", i, f1[i], f2[i], f1[i] - f2[i]);
                 // }
                 // printf("\n");
-                //exit(1);
                 ud->ok = false;
+                exit(1);                
             }
             return true;
 

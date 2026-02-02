@@ -247,7 +247,7 @@ static constexpr __host__ __device__ int mmq_get_mma_tile_x_k(ggml_type type) {
 
 #define MMQ_TILE_Y_K (WARP_SIZE + WARP_SIZE/QI8_1)
 #define MMQ_TILE_Y_K_SA (2*WARP_SIZE + 2*WARP_SIZE/QI16_SA + 2*WARP_SIZE/QI16_SA)
-#define MMQ_TILE_Y_K_Q16_SA (sizeof(block_q16_SA_mmq) / sizeof(int))
+// #define MMQ_TILE_Y_K_Q16_SA (sizeof(block_q16_SA_mmq) / sizeof(int))
 
 static_assert(sizeof(block_q8_1_mmq) == 4*MMQ_TILE_Y_K, "block_q8_1_mmq size mismatch");
 static_assert(sizeof(block_q16_SA_mmq) == 4*MMQ_TILE_Y_K_SA, "block_q16_SA_mmq size mismatch");
@@ -815,6 +815,8 @@ static __device__ __forceinline__ void vec_dot_q4_SA_q16_SA_dp4a(
                 // Q4_SA 存储: qs[j] = {A[j], A[j+16]}，即低4位是元素j，高4位是元素j+16
                 // v[l] 的布局: bit 0-3=A[4*l], bit 4-7=A[4*l+16], bit 8-11=A[4*l+1], bit 12-15=A[4*l+17], ...
                 // 所以 u[] 需要交错排列: u[4*l+j] = {B[4*l+j], B[4*l+j+16]}
+                // 实现上有两种方式：1. 这里打包u和v按序存储打包，在vec_dot里直接读取; 2. 这里只按所需数据打包大块，在vec_dot里按对应序号读取，
+                // 由于vec_dot中暂不能实现SIMD一次处理多个数据，这里暂时采用2。
                 int u[4*VDR_Q4_SA_Q16_SA_MMQ];
 
 #pragma unroll
