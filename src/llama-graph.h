@@ -163,6 +163,38 @@ public:
     const int32_t n_outputs;
 };
 
+class llm_graph_input_rope_matrices : public llm_graph_input_i {
+public:
+    llm_graph_input_rope_matrices(
+            ggml_tensor * rope_cos_diag_matrices,
+            ggml_tensor * rope_sin_diag_matrices,
+            ggml_tensor * inp_pos,
+            int64_t n_rot,
+            int rope_type,
+            int64_t n_ctx,
+            const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name = nullptr)
+        : rope_cos_diag_matrices(rope_cos_diag_matrices),
+          rope_sin_diag_matrices(rope_sin_diag_matrices),
+          inp_pos(inp_pos),
+          n_rot(n_rot),
+          rope_type(rope_type),
+          n_ctx(n_ctx),
+          act_qinfos_by_name(act_qinfos_by_name) {}
+    virtual ~llm_graph_input_rope_matrices() = default;
+
+    void set_input(const llama_ubatch * ubatch) override;
+
+    ggml_tensor * rope_matrices = nullptr; // [n_rot, n_rot, 1, n_tokens]
+
+    ggml_tensor * rope_cos_diag_matrices;
+    ggml_tensor * rope_sin_diag_matrices;
+    ggml_tensor * inp_pos;
+    const int64_t n_rot;
+    const int rope_type;
+    const int64_t n_ctx;
+    const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name;
+};
+
 class llm_graph_input_mean : public llm_graph_input_i {
 public:
     llm_graph_input_mean(const llama_cparams & cparams) : cparams(cparams) {}
@@ -392,6 +424,7 @@ struct llm_graph_params {
     int32_t n_outputs;
 
     const llm_graph_cb & cb;
+
 };
 
 struct llm_graph_context {
@@ -443,6 +476,8 @@ struct llm_graph_context {
 
     const llm_graph_cb & cb_func;
 
+    // const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name;
+
     std::unique_ptr<llm_graph_result> res;
 
     llm_graph_context(const llm_graph_params & params);
@@ -450,6 +485,22 @@ struct llm_graph_context {
     int64_t n_pos_per_embd() const;
 
     void cb(ggml_tensor * cur, const char * name, int il) const;
+
+
+    // 预构建旋转矩阵：在构建图之前预先构建完整的旋转矩阵
+    // 返回形状为 [n_rot, n_rot, n_tokens] 的旋转矩阵张量
+    ggml_tensor * build_rope_matrices_precomputed(
+             ggml_tensor * rope_cos_diag_matrices,
+             ggml_tensor * rope_sin_diag_matrices,
+             int rope_type) const;
+
+    // 使用预构建的旋转矩阵进行旋转操作
+    ggml_tensor * build_rope_with_matrix(
+             ggml_cgraph * gf,
+             ggml_tensor * cur,
+             ggml_tensor * rope_rot_matrices_precomputed,
+             int il,
+             const char * qk_type) const;
 
     //
     // common
@@ -530,6 +581,11 @@ struct llm_graph_context {
     ggml_tensor * build_inp_cls() const;
     ggml_tensor * build_inp_s_copy() const;
     ggml_tensor * build_inp_s_mask() const;
+    ggml_tensor * build_inp_rope_matrices(
+            ggml_tensor * rope_cos_diag_matrices,
+            ggml_tensor * rope_sin_diag_matrices,
+            ggml_tensor * inp_pos,
+            const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name = nullptr) const;
 
     ggml_tensor * build_inp_cross_embd() const;
     ggml_tensor * build_inp_pos_bucket_enc() const;
@@ -548,7 +604,9 @@ struct llm_graph_context {
              ggml_tensor * kq_b,
              ggml_tensor * kq_mask,
              ggml_tensor * v_mla,   // [n_embd_head_v_mla, n_embd_head_v, n_head_v]
-                   float   kq_scale) const;
+                   float   kq_scale,
+                int il,
+             const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name = nullptr) const;
 
     llm_graph_input_attn_no_cache * build_attn_inp_no_cache() const;
 
@@ -563,7 +621,8 @@ struct llm_graph_context {
             ggml_tensor * kq_b,
             ggml_tensor * v_mla, // [n_embd_head_v_mla, n_embd_head_v, n_head_v]
                   float   kq_scale,
-                    int   il) const;
+                    int   il,
+                 const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name = nullptr) const;
 
     llm_graph_input_attn_kv_unified * build_attn_inp_kv_unified() const;
 
@@ -578,7 +637,8 @@ struct llm_graph_context {
             ggml_tensor * kq_b,
             ggml_tensor * v_mla, // [n_embd_head_v_mla, n_embd_head_v, n_head_v]
                   float   kq_scale,
-                    int   il) const;
+                    int   il,
+             const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name = nullptr) const;
 
     llm_graph_input_attn_kv_unified_iswa * build_attn_inp_kv_unified_iswa() const;
 
@@ -593,7 +653,8 @@ struct llm_graph_context {
             ggml_tensor * kq_b,
             ggml_tensor * v_mla, // [n_embd_head_v_mla, n_embd_head_v, n_head_v]
                   float   kq_scale,
-                    int   il) const;
+                    int   il,
+                 const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name = nullptr) const;
 
     llm_graph_input_attn_cross * build_attn_inp_cross() const;
 
@@ -608,7 +669,8 @@ struct llm_graph_context {
             ggml_tensor * kq_b,
             ggml_tensor * v_mla, // [n_embd_head_v_mla, n_embd_head_v, n_head_v]
                   float   kq_scale,
-                    int   il) const;
+                    int   il,
+                const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name = nullptr) const;
 
     //
     // recurrent

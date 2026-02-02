@@ -178,6 +178,12 @@ class TensorNameMap:
             "model.layers.{bid}.self_attn.q_proj",                       # llama4
         ),
 
+        # Attention softmax
+        MODEL_TENSOR.ATTN_SOFTMAX: (
+            "model.layers.{bid}.self_attn.scaled_masked_softmax", # qwen3
+        ),
+
+
         # Attention key
         MODEL_TENSOR.ATTN_K: (
             "model.layers.{bid}.self_attn.k_proj",                     # llama-hf nemotron olmoe olmo2 phimoe
@@ -258,6 +264,21 @@ class TensorNameMap:
             "layers.{bid}.attention.inner_attention.rope.freqs",       # llama-pth
             "model.layers.layers.{bid}.self_attn.rotary_emb.inv_freq", # plamo
             "transformer.h.{bid}.attn.rotary_emb.inv_freq",            # codeshell
+        ),
+        
+        MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL1: (
+            "model.layers.{bid}.self_attn.matmul1",            # qwen3
+        ),
+        
+        MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL2: (
+            "model.layers.{bid}.self_attn.matmul2",            # qwen3
+        ),
+        MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL3: (
+            "model.layers.{bid}.self_attn.matmul3",            # qwen3
+        ),
+        
+        MODEL_TENSOR.ATTN_ROT_EMBD_MAT_MUL4: (
+            "model.layers.{bid}.self_attn.matmul4",            # qwen3
         ),
 
         # Feed-forward norm
@@ -360,6 +381,9 @@ class TensorNameMap:
         MODEL_TENSOR.FFN_ACT: (
             "transformer.blocks.{bid}.ffn.act",  # mpt
             "model.layers.{bid}.mlp.ffn.act",  # qwen3
+            "model.layers.{bid}.mlp.dot",  # qwen3  
+            "model.layers.{bid}.add1",  # qwen3
+            "model.layers.{bid}.add2",  # qwen3
         ),
 
         # Feed-forward gate

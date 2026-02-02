@@ -71,6 +71,9 @@ llama_context::llama_context(
 
     cparams.yarn_attn_factor *= hparams.rope_attn_factor;
 
+    // 延迟加载 rope matrices，此时可以获取用户设置的 n_ctx
+    model.load_rope_matrices(cparams.n_ctx);
+
     if (cparams.pooling_type == LLAMA_POOLING_TYPE_UNSPECIFIED) {
         if (hparams.pooling_type == LLAMA_POOLING_TYPE_UNSPECIFIED) {
             cparams.pooling_type = LLAMA_POOLING_TYPE_NONE;
@@ -2268,7 +2271,7 @@ llama_context * llama_init_from_model(
         params.flash_attn = false;
     }
 
-    if (ggml_is_quantized(params.type_v) && !params.flash_attn) {
+    if (ggml_is_quantized(params.type_v) && params.type_v != GGML_TYPE_Q16_SA && params.type_v != GGML_TYPE_Q4_SA && !params.flash_attn) {
         LLAMA_LOG_ERROR("%s: V cache quantization requires flash_attn\n", __func__);
         return nullptr;
     }

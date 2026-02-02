@@ -84,6 +84,180 @@ void llm_graph_input_pos_bucket::set_input(const llama_ubatch * ubatch) {
     }
 }
 
+void llm_graph_input_rope_matrices::set_input(const llama_ubatch * ubatch) {
+
+    const int64_t n_tokens = ubatch->n_tokens;
+    const int64_t n_rot_half = n_rot / 2;
+    const bool is_neox = (rope_type & GGML_ROPE_TYPE_NEOX) != 0;
+
+    if (!is_neox) {
+        return;
+    }
+
+    // 从 inp_pos 张量获取位置信息
+    std::vector<int32_t> pos_data(n_tokens);
+    if (inp_pos && inp_pos->buffer != nullptr) {
+        // 从 inp_pos 张量读取位置数据
+        // inp_pos 的形状是 [n_tokens * n_pos_per_embd]，对于标准 RoPE，n_pos_per_embd = 1
+        // 对于 M-RoPE，n_pos_per_embd = 4，但我们只需要第一个维度
+        const int64_t n_pos_per_embd = inp_pos->ne[0] / n_tokens;
+        const int32_t * pos_ptr = nullptr;
+        std::vector<int32_t> pos_buffer;
+        
+        if (ggml_backend_buffer_is_host(inp_pos->buffer)) {
+            pos_ptr = (const int32_t *)inp_pos->data;
+        } else {
+            // 如果缓冲区不在主机上，需要先读取
+            pos_buffer.resize(inp_pos->ne[0]);
+            ggml_backend_tensor_get(inp_pos, pos_buffer.data(), 0, inp_pos->ne[0] * sizeof(int32_t));
+            pos_ptr = pos_buffer.data();
+        }
+        
+        for (int64_t i = 0; i < n_tokens; i++) {
+            pos_data[i] = pos_ptr[i * n_pos_per_embd];
+        }
+    }
+
+    // 读取对角矩阵数据（列优先存储：[i, j, pos]）
+    const size_t diag_matrix_size = n_rot_half * n_rot_half;
+    const size_t diag_total_size = n_ctx * diag_matrix_size;
+    std::vector<float> cos_diag_all(diag_total_size);
+    std::vector<float> sin_diag_all(diag_total_size);
+
+    memcpy(cos_diag_all.data(), rope_cos_diag_matrices->data, diag_total_size * sizeof(float));
+    memcpy(sin_diag_all.data(), rope_sin_diag_matrices->data, diag_total_size * sizeof(float));
+
+    // 计算旋转矩阵并转置（列优先存储）
+    // 输出形状：[n_rot, n_rot, 1, n_tokens]，转置后的矩阵
+    // GGML 列优先：索引为 t*(n_rot*n_rot) + j*n_rot + i
+    const size_t output_size = n_rot * n_rot * n_tokens;
+    std::vector<float> rot_matrix_data(output_size);
+
+    for (int64_t t = 0; t < n_tokens; t++) {
+        const int32_t pos = pos_data[t];
+        if (pos < 0 || pos >= (int32_t)n_ctx) {
+            continue;
+        }
+
+        // 获取当前位置的对角矩阵数据
+        const float * cos_diag = cos_diag_all.data() + pos * diag_matrix_size;
+        const float * sin_diag = sin_diag_all.data() + pos * diag_matrix_size;
+
+        // 构建转置后的旋转矩阵（列优先存储）
+        // 原始矩阵：[cos_diag, -sin_diag; sin_diag, cos_diag]
+        // 转置后：[cos_diag, sin_diag; -sin_diag, cos_diag]
+        float * out_matrix = rot_matrix_data.data() + t * n_rot * n_rot;
+
+        // 填充转置后的矩阵（列优先：先 j 后 i）
+        for (int64_t j = 0; j < n_rot_half; j++) {
+            for (int64_t i = 0; i < n_rot_half; i++) {
+                // 左上角：cos_diag
+                out_matrix[j * n_rot + i] = (i == j) ? cos_diag[j * n_rot_half + i] : 0.0f;
+                // 左下角：-sin_diag
+                out_matrix[j * n_rot + i + n_rot_half] = (i == j) ? -sin_diag[j * n_rot_half + i] : 0.0f;
+            }
+        }
+        for (int64_t j = 0; j < n_rot_half; j++) {
+            for (int64_t i = 0; i < n_rot_half; i++) {
+                // 右上角：sin_diag
+                out_matrix[(j + n_rot_half) * n_rot + i] = (i == j) ? sin_diag[j * n_rot_half + i] : 0.0f;
+                // 右下角：cos_diag
+                out_matrix[(j + n_rot_half) * n_rot + i + n_rot_half] = (i == j) ? cos_diag[j * n_rot_half + i] : 0.0f;
+            }
+        }
+    }
+
+    
+    // 量化 F32 数据为 Q16_SA
+    // 计算统一的 scale 和 zero_point
+    // float min_val = rot_matrix_data[0];
+    // float max_val = rot_matrix_data[0];
+    // for (size_t i = 1; i < output_size; i++) {
+    //     min_val = std::min(min_val, rot_matrix_data[i]);
+    //     max_val = std::max(max_val, rot_matrix_data[i]);
+    // }
+    
+    // // 计算 scale 和 zero_point (Q16_SA)
+    // const int quant_min = -(1 << 15);
+    // const int quant_max = (1 << 15) - 1;
+    // const float scale = (max_val - min_val) / (quant_max - quant_min);
+    // const float inv_scale = scale ? 1.0f / scale : 0.0f;
+    // const int zero_point = std::max(std::min(quant_min - (int)roundf(min_val * inv_scale), quant_max), quant_min);
+
+    // 计算 scale 和 zero_point (Q4_SA)
+        // float amax = 0.0f;
+        // for (size_t i = 0; i < output_size; i++) {
+        //     const float abs_val = std::abs(rot_matrix_data[i]);
+        //     if (amax < abs_val) {
+        //         amax = abs_val;
+        //     }
+        // }
+        // zero_point = 0.0f;
+        // scale = amax / 7.5f;
+
+    // 尝试从 model.act_qinfos_by_name 获取量化信息
+    float scale = 0.0f;
+    float zero_point = 0.0f;
+    bool has_qinfo = false;
+    
+    if (act_qinfos_by_name && !act_qinfos_by_name->empty()) {
+        // 查找同时包含 "attn_rot_embd" 和以 "secondinput_act_fake_quant" 结尾的量化信息
+        const std::string prefix = "attn_rot_embd";
+        const std::string suffix = "secondinput_act_fake_quant";
+        for (const auto& kv : *act_qinfos_by_name) {
+            // 检查是否同时包含 attn_rot_embd 和以 secondinput_act_fake_quant 结尾
+            if (kv.first.find(prefix) != std::string::npos &&
+                kv.first.length() >= suffix.length() && 
+                kv.first.substr(kv.first.length() - suffix.length()) == suffix) {
+                scale = kv.second[0];
+                zero_point = kv.second[1];
+                has_qinfo = true;
+                break;
+            }
+        }
+    }
+    if (!has_qinfo){
+        float min_val = rot_matrix_data[0];
+        float max_val = rot_matrix_data[0];
+        for (size_t i = 1; i < output_size; i++) {
+            min_val = std::min(min_val, rot_matrix_data[i]);
+            max_val = std::max(max_val, rot_matrix_data[i]);
+        }
+        
+        // 计算 scale 和 zero_point (Q16_SA)
+        const int quant_min = -(1 << 15);
+        const int quant_max = (1 << 15) - 1;
+        const float scale = (max_val - min_val) / (quant_max - quant_min);
+        const float inv_scale = scale ? 1.0f / scale : 0.0f;
+        const int zero_point = std::max(std::min(quant_min - (int)roundf(min_val * inv_scale), quant_max), quant_min);
+    }
+    
+    float custom_qinfo[] = {scale, (float)zero_point};
+    
+    // 计算量化后的数据大小
+    const size_t quantized_size = ggml_row_size(GGML_TYPE_Q16_SA, output_size);
+    std::vector<uint8_t> quantized_data(quantized_size);
+    
+    size_t quantized_bytes = ggml_quantize_chunk(
+        GGML_TYPE_Q16_SA,
+        rot_matrix_data.data(),
+        quantized_data.data(),
+        0,                    // start
+        1,                    // nrows (整个tensor作为一行)
+        output_size,    // n_per_row
+        nullptr,
+        custom_qinfo          // custom_qinfo
+    );
+    
+    // 设置量化后的数据到张量
+    if (ggml_backend_buffer_is_host(rope_matrices->buffer)) {
+        memcpy(rope_matrices->data, quantized_data.data(), quantized_bytes);
+    } else {
+        // 使用 backend API 设置数据
+        ggml_backend_tensor_set(rope_matrices, quantized_data.data(), 0, quantized_bytes);
+    }
+}
+
 void llm_graph_input_pos_bucket_kv::set_input(const llama_ubatch * ubatch) {
     if (pos_bucket) {
         kv_state->set_input_pos_bucket(pos_bucket, ubatch);
@@ -467,6 +641,271 @@ void llm_graph_context::cb(ggml_tensor * cur, const char * name, int il) const {
     }
 }
 
+// 预构建旋转矩阵：在构建图之前预先构建完整的旋转矩阵
+// 返回形状为 [n_rot, n_rot, 1, n_tokens] 的旋转矩阵张量，类型为 GGML_TYPE_Q16_SA
+ggml_tensor * llm_graph_context::build_rope_matrices_precomputed(
+         ggml_tensor * rope_cos_diag_matrices,
+         ggml_tensor * rope_sin_diag_matrices,
+         int rope_type) const {
+    
+    // rope_cos_diag_matrices 的形状：[n_rot/2, n_rot/2, n_ctx]
+    // rope_sin_diag_matrices 的形状：[n_rot/2, n_rot/2, n_ctx]
+    
+    const int64_t n_tokens = this->n_tokens;
+    const int64_t n_rot_half = rope_cos_diag_matrices->ne[0];
+    const int64_t n_rot = n_rot_half * 2;
+    const int64_t n_ctx = rope_cos_diag_matrices->ne[2];
+    
+    const bool is_neox = (rope_type & GGML_ROPE_TYPE_NEOX) != 0;
+    assert (rope_cos_diag_matrices != nullptr && rope_sin_diag_matrices != nullptr);
+    
+    if (!is_neox) {
+        return nullptr;
+    }
+    
+    // 从 ubatch 直接获取位置数组
+    std::vector<int32_t> pos_data(n_tokens);
+    if (ubatch.pos) {
+        for (int64_t i = 0; i < n_tokens; i++) {
+            pos_data[i] = (int32_t)ubatch.pos[i];
+        }
+    } else {
+        for (int64_t i = 0; i < n_tokens; i++) {
+            pos_data[i] = (int32_t)i;
+        }
+    }
+    
+    // 读取对角矩阵数据（列优先存储：[i, j, pos]）
+    const size_t diag_matrix_size = n_rot_half * n_rot_half;
+    const size_t diag_total_size = n_ctx * diag_matrix_size;
+    std::vector<float> cos_diag_all(diag_total_size);
+    std::vector<float> sin_diag_all(diag_total_size);
+
+
+    memcpy(cos_diag_all.data(), rope_cos_diag_matrices->data, diag_total_size * sizeof(float));
+    memcpy(sin_diag_all.data(), rope_sin_diag_matrices->data, diag_total_size * sizeof(float));
+    
+    
+    //  计算旋转矩阵并转置（列优先存储）
+    // 输出形状：[n_rot, n_rot, 1, n_tokens]，转置后的矩阵
+    // GGML 列优先：索引为 t*(n_rot*n_rot) + j*n_rot + i
+    const size_t output_size = n_rot * n_rot * n_tokens;
+    std::vector<float> rot_matrix_data(output_size);
+    
+    for (int64_t t = 0; t < n_tokens; t++) {
+        const int32_t pos = pos_data[t];
+        if (pos < 0 || pos >= (int32_t)n_ctx) {
+            continue;
+        }
+        
+        // 获取当前位置的对角矩阵数据
+        const float * cos_diag = cos_diag_all.data() + pos * diag_matrix_size;
+        const float * sin_diag = sin_diag_all.data() + pos * diag_matrix_size;
+        
+        // 构建转置后的旋转矩阵（列优先存储）
+        // 原始矩阵：[cos_diag, -sin_diag; sin_diag, cos_diag]
+        // 转置后：[cos_diag, sin_diag; -sin_diag, cos_diag]
+        float * out_matrix = rot_matrix_data.data() + t * n_rot * n_rot;
+        
+        // 填充转置后的矩阵（列优先：先 j 后 i）
+        for (int64_t j = 0; j < n_rot_half; j++) {
+            for (int64_t i = 0; i < n_rot_half; i++) {
+                // 左上角：cos_diag
+                out_matrix[j * n_rot + i] = (i == j) ? cos_diag[j * n_rot_half + i] : 0.0f;
+                // 左下角：-sin_diag
+                out_matrix[j * n_rot + i + n_rot_half] = (i == j) ? -sin_diag[j * n_rot_half + i] : 0.0f;
+            }
+        }
+        for (int64_t j = 0; j < n_rot_half; j++) {
+            for (int64_t i = 0; i < n_rot_half; i++) {
+                // 右上角：sin_diag
+                out_matrix[(j + n_rot_half) * n_rot + i] = (i == j) ? sin_diag[j * n_rot_half + i] : 0.0f;
+                // 右下角：cos_diag
+                out_matrix[(j + n_rot_half) * n_rot + i + n_rot_half] = (i == j) ? cos_diag[j * n_rot_half + i] : 0.0f;
+            }
+        }
+    }
+    
+    //  F32 实现
+    // 创建输出张量 [n_rot, n_rot, 1, n_tokens]，F32 类型
+    // ggml_tensor * rot_matrix_4d_t_cont = ggml_new_tensor_4d(ctx0, GGML_TYPE_F32, n_rot, n_rot, 1, n_tokens);
+    // 
+    // // 分配缓冲区并设置数据
+    // ggml_backend_buffer_type_t buft = ggml_backend_cpu_buffer_type();
+    // ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx0, buft);
+    // if (buf != nullptr) {
+    //     // 设置数据
+    //     ggml_backend_tensor_set(rot_matrix_4d_t_cont, rot_matrix_data.data(), 0, output_size * sizeof(float));
+    // } else {
+    //     if (rot_matrix_4d_t_cont->data != nullptr) {
+    //         memcpy(rot_matrix_4d_t_cont->data, rot_matrix_data.data(), output_size * sizeof(float));
+    //     }
+    // }
+    // 
+    // return rot_matrix_4d_t_cont;
+    
+    // 量化实现：创建输出张量 [n_rot, n_rot, 1, n_tokens]，量化为 Q16_SA/Q4_SA
+    ggml_tensor * rot_matrix_4d_t_cont = ggml_new_tensor_4d(ctx0, GGML_TYPE_Q16_SA, n_rot, n_rot, 1, n_tokens);
+    
+    // 计算统一的 scale 和 zero_point
+    // 计算整个数据的 min 和 max
+    float min_val = rot_matrix_data[0];
+    float max_val = rot_matrix_data[0];
+    for (size_t i = 1; i < output_size; i++) {
+        min_val = std::min(min_val, rot_matrix_data[i]);
+        max_val = std::max(max_val, rot_matrix_data[i]);
+    }
+    
+    // 计算 scale 和 zero_point (Q16_SA)
+    const int quant_min = -(1 << 15);
+    const int quant_max = (1 << 15) - 1;
+    const float scale = (max_val - min_val) / (quant_max - quant_min);
+    const float inv_scale = scale ? 1.0f / scale : 0.0f;
+    const int zero_point = std::max(std::min(quant_min - (int)roundf(min_val * inv_scale), quant_max), quant_min);
+    
+    // 计算 scale 和 zero_point (Q4_SA)
+    // float amax = 0.0f;
+    // for (size_t i = 0; i < output_size; i++) {
+    //     const float abs_val = std::abs(rot_matrix_data[i]);
+    //     if (amax < abs_val) {
+    //         amax = abs_val;
+    //     }
+    // }
+    // const int zero_point = 0;
+    // const float scale = amax / 7.5f;
+    
+    float custom_qinfo[] = {scale,(float)zero_point};
+    
+    // 计算量化后的数据大小
+    const size_t quantized_size = ggml_row_size(GGML_TYPE_Q16_SA, output_size);
+    std::vector<uint8_t> quantized_data(quantized_size);
+    
+    size_t quantized_bytes = ggml_quantize_chunk(
+        GGML_TYPE_Q16_SA,
+        rot_matrix_data.data(),
+        quantized_data.data(),  
+        0,                    // start
+        1,                    // nrows (整个tensor作为一行)
+        output_size,          // n_per_row
+        nullptr,              
+        custom_qinfo          // custom_qinfo
+    );
+    
+    // 分配缓冲区并设置量化后的数据
+    ggml_backend_buffer_type_t buft = ggml_backend_cpu_buffer_type();
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx0, buft);
+    if (buf != nullptr) {
+        ggml_backend_tensor_set(rot_matrix_4d_t_cont, quantized_data.data(), 0, quantized_bytes);
+    } else {
+        if (rot_matrix_4d_t_cont->data != nullptr) {
+            memcpy(rot_matrix_4d_t_cont->data, quantized_data.data(), quantized_bytes);
+        }
+    }
+    
+    // 反量化并计算 nmse 误差(调试用)
+    {
+        const ggml_type_traits * qtype = ggml_get_type_traits(GGML_TYPE_Q16_SA);
+        if (qtype && qtype->to_float) {
+            // 确保元素数量是块大小的倍数（Q16_SA 的块大小是 32）
+            const size_t blck_size = ggml_blck_size(GGML_TYPE_Q16_SA);
+            const size_t dequant_size = ((output_size + blck_size - 1) / blck_size) * blck_size;
+            std::vector<float> dequantized_data(dequant_size, 0.0f);
+            
+            // 反量化（可能会填充到块大小的倍数）
+            qtype->to_float(quantized_data.data(), dequantized_data.data(), dequant_size);
+            
+            // 计算 nmse: normalized mean squared error = mse(a, b) / mse(a, 0)
+            // 只比较实际的数据部分（output_size），忽略填充部分
+            double mse_a_b = 0.0;
+            double mse_a_0 = 0.0;
+            for (size_t i = 0; i < output_size; i++) {
+                float a_i = rot_matrix_data[i];
+                float b_i = dequantized_data[i];
+                mse_a_b += (a_i - b_i) * (a_i - b_i);
+                mse_a_0 += a_i * a_i;
+            }
+            double nmse_err = mse_a_0 > 0.0 ? mse_a_b / mse_a_0 : 0.0;
+            
+            // LLAMA_LOG_INFO("[build_rope_matrices_precomputed] nmse error: %.9f (scale=%.6f, zero_point=%d, min=%.6f, max=%.6f, size=%zu)\n",
+            //                nmse_err, scale, zero_point, min_val, max_val, output_size);
+        }
+    }
+    
+    return rot_matrix_4d_t_cont;
+}
+
+// 使用预构建的旋转矩阵进行旋转操作
+ggml_tensor * llm_graph_context::build_rope_with_matrix(
+         ggml_cgraph * gf,
+         ggml_tensor * cur,
+         ggml_tensor * rope_rot_matrices_precomputed,
+         int il,
+         const char * qk_type) const {
+    
+    // cur 的形状：[n_embd_head, n_head, n_tokens]
+    
+    if (rope_rot_matrices_precomputed == nullptr) {
+        return nullptr;
+    }
+    
+    const int64_t n_tokens = cur->ne[2];
+    const int64_t n_head = cur->ne[1];
+    const int64_t n_embd_head = cur->ne[0];
+    const int64_t n_rot = rope_rot_matrices_precomputed->ne[0];
+    
+    // 确保n_rot <= n_embd_head
+    if (n_rot > n_embd_head) {
+        return nullptr;
+    }
+    
+    // 提取需要旋转的部分
+    ggml_tensor * cur_rot = nullptr;
+    if (n_rot == n_embd_head) {
+        cur_rot = cur;
+    } else {
+        cur_rot = ggml_view_3d(ctx0, cur, n_rot, n_head, n_tokens,
+                               cur->nb[1], cur->nb[2], 0);
+    }
+    
+    // 使用预构建的旋转矩阵进行矩阵乘法
+    // 将 cur_rot reshape 为 4D: [n_rot, n_head, n_tokens] -> [n_rot, n_head, 1, n_tokens]
+    ggml_tensor * cur_rot_4d = ggml_reshape_4d(ctx0, cur_rot, n_rot, n_head, 1, n_tokens);
+    
+    // 矩阵乘法
+    ggml_tensor * res = ggml_mul_mat(ctx0, rope_rot_matrices_precomputed, cur_rot_4d);
+    // 设置 tensor 名称
+    ggml_format_name(rope_rot_matrices_precomputed, "blk.%d.attn_rot_embd_%s.weight", il, qk_type);
+    ggml_format_name(res, "blk.%d.attn_rot_mulmat_%s", il, qk_type);
+    // if (res->type == GGML_TYPE_F32) {
+    //     struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_Q16_SA, 4, res->ne);
+    //     res = ggml_cpy(ctx0, res, result_cpy);
+    // }
+    // allint comment below
+    // if (res->type == GGML_TYPE_Q16_SA) {
+    //     struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, res->ne);
+    //     res = ggml_cpy(ctx0, res, result_cpy);
+    // }
+    
+    // 将结果 reshape 回 [n_rot, n_head, n_tokens]
+    ggml_tensor * result_rot = ggml_reshape_3d(ctx0, res, n_rot, n_head, n_tokens);
+    
+    ggml_build_forward_expand(gf, result_rot);
+    
+    // 如果n_rot < n_embd_head，拼接未旋转的部分
+    if (n_rot < n_embd_head) {
+        ggml_tensor * cur_pass = ggml_view_3d(ctx0, cur,
+                                              n_embd_head - n_rot, n_head, n_tokens,
+                                              cur->nb[1], cur->nb[2],
+                                              n_rot * cur->nb[0]);
+        
+        ggml_tensor * result = ggml_concat(ctx0, result_rot, cur_pass, 0);
+        ggml_build_forward_expand(gf, result);
+        return result;
+    }
+    
+    return result_rot;
+}
+
 ggml_tensor * llm_graph_context::build_cvec(
          ggml_tensor * cur,
                  int   il) const {
@@ -477,11 +916,11 @@ ggml_tensor * llm_graph_context::build_lora_mm(
           ggml_tensor * w,
           ggml_tensor * cur) const {
     ggml_tensor * res = ggml_mul_mat(ctx0, w, cur);
-
-    if (res->type == GGML_TYPE_Q16_SA) {
-        struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, res->ne);
-        res = ggml_cpy(ctx0, res, result_cpy);
-    }
+    // allint comment below
+    // if (res->type == GGML_TYPE_Q16_SA) {
+    //     struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, res->ne);
+    //     res = ggml_cpy(ctx0, res, result_cpy);
+    // }
     for (const auto & lora : *loras) {
         llama_adapter_lora_weight * lw = lora.first->get_weight(w);
         if (lw == nullptr) {
@@ -581,10 +1020,10 @@ ggml_tensor * llm_graph_context::build_norm_lut(
         // cur = ggml_cpy(ctx0, cur, src0_cpy);
 
         cur = ggml_rms_norm_q(ctx0, cur, mw, lut, hparams.f_norm_rms_eps);
-
-        struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
-        cur = ggml_cpy(ctx0, cur, result_cpy);
-        // cur = ggml_rms_norm(ctx0, cur, hparams.f_norm_rms_eps);
+        //allint comment below
+        // struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
+        // cur = ggml_cpy(ctx0, cur, result_cpy);
+        
         return cur;
     }
 
@@ -687,16 +1126,21 @@ ggml_tensor * llm_graph_context::build_ffn(
                         }
                     }
                 }
+                // for debug
+                // if (cur->type == GGML_TYPE_Q16_SA) {
+                //         struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
+                //         cur = ggml_cpy(ctx0, cur, result_cpy);
+                //     }
                 
                 // 如果包含 'act_fn' 的量化信息，使用 ggml_silu_q
                 if (has_act_fn_qinfo || cur->type == GGML_TYPE_Q4_SA || cur->type == GGML_TYPE_Q16_SA) {    
                     cur = ggml_silu_q(ctx0, cur);
                     cb(cur, "ffn_silu", il);
 
-                    if (cur->type == GGML_TYPE_Q16_SA) {
-                        struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
-                        cur = ggml_cpy(ctx0, cur, result_cpy);
-                    }
+                    // if (cur->type == GGML_TYPE_Q16_SA) {
+                    //     struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
+                    //     cur = ggml_cpy(ctx0, cur, result_cpy);
+                    // }
                     
                 }
                 else{
@@ -743,8 +1187,40 @@ ggml_tensor * llm_graph_context::build_ffn(
     }
 
     if (gate && type_gate == LLM_FFN_PAR) {
+        //ggml_mul暂时没有实现对Q16_SA的支持，因此这里先将tmp（up）转换为fp32计算
+        // if (tmp->type == GGML_TYPE_Q16_SA ) {
+        //         struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, tmp->ne);
+        //         tmp = ggml_cpy(ctx0, tmp, result_cpy);
+        //     }
+        // if (cur->type == GGML_TYPE_Q16_SA ) {
+        //                 struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
+        //                 cur = ggml_cpy(ctx0, cur, result_cpy);
+        //             }
+        // if (cur->type == GGML_TYPE_F32 ) {
+        //         struct ggml_tensor * cur_cpy = ggml_new_tensor(ctx0, GGML_TYPE_Q16_SA, 4, cur->ne);
+                
+        //         // 设置量化信息到 cur_cpy（参考 KV cache 的 cpy_v 做法）
+        //         // ggml_cpy 会从 dst->src[1]->op_params 读取量化信息（cur_cpy 是 dst，即 dst->src[1]）
+        //         if (act_qinfos_by_name != nullptr) {
+        //             char cur_qinfo_name[128];
+        //             snprintf(cur_qinfo_name, sizeof(cur_qinfo_name), "blk.%d.ffn.dot.firstinput_act_fake_quant", il);
+                    
+        //             auto it = act_qinfos_by_name->find(cur_qinfo_name);
+        //             if (it != act_qinfos_by_name->end()) {
+        //                 const std::array<float, 2> & qinfo = it->second;
+        //                 // 直接设置 op_params 到 cur_cpy: [scale, zero_point]
+        //                 memcpy(cur_cpy->op_params, qinfo.data(), sizeof(float) * 2);
+        //             }
+        //         }
+                
+        //         cur = ggml_cpy(ctx0, cur, cur_cpy);
+        //     }
         cur = ggml_mul(ctx0, cur, tmp);
         cb(cur, "ffn_gate_par", il);
+        // if (cur->type == GGML_TYPE_Q16_SA) {
+        //         struct ggml_tensor * result_cpy = ggml_new_tensor(ctx0, GGML_TYPE_F32, 4, cur->ne);
+        //         cur = ggml_cpy(ctx0, cur, result_cpy);
+        //     }
     }
 
     if (down) {
@@ -983,6 +1459,49 @@ ggml_tensor * llm_graph_context::build_inp_pos() const {
     return cur;
 }
 
+ggml_tensor * llm_graph_context::build_inp_rope_matrices(
+        ggml_tensor * rope_cos_diag_matrices,
+        ggml_tensor * rope_sin_diag_matrices,
+        ggml_tensor * inp_pos,
+        const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name) const {
+    if (rope_cos_diag_matrices == nullptr || rope_sin_diag_matrices == nullptr) {
+        return nullptr;
+    }
+
+    const bool is_neox = (rope_type & GGML_ROPE_TYPE_NEOX) != 0;
+    if (!is_neox) {
+        return nullptr;
+    }
+
+    const int64_t n_rot_half = rope_cos_diag_matrices->ne[0];
+    const int64_t n_rot = n_rot_half * 2;
+    const int64_t n_ctx_rope = rope_cos_diag_matrices->ne[2];
+
+
+    // 从 model 获取量化信息（需要通过某种方式访问 model）
+    // 注意：这里需要访问 model，但 llm_graph_context 没有直接存储 model 引用
+    // 暂时传递 nullptr，后续可以通过其他方式传递
+    auto inp = std::make_unique<llm_graph_input_rope_matrices>(
+        rope_cos_diag_matrices,
+        rope_sin_diag_matrices,
+        inp_pos,
+        n_rot,
+        rope_type,
+        n_ctx_rope,
+        act_qinfos_by_name);
+
+    auto & cur = inp->rope_matrices;
+
+    // 创建 Q16_SA 类型的张量 [n_rot, n_rot, 1, n_tokens]
+    cur = ggml_new_tensor_4d(ctx0, GGML_TYPE_Q16_SA, n_rot, n_rot, 1, n_tokens);
+    ggml_set_input(cur);
+
+    res->add_input(std::move(inp));
+
+    return cur;
+}
+
+
 ggml_tensor * llm_graph_context::build_inp_attn_scale() const {
     auto inp = std::make_unique<llm_graph_input_attn_temp>(hparams.n_attn_temp_floor_scale, hparams.f_attn_temp_scale);
 
@@ -1147,7 +1666,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
          ggml_tensor * kq_b,
          ggml_tensor * kq_mask,
          ggml_tensor * v_mla,
-             float     kq_scale) const {
+             float     kq_scale,
+             int       il,
+             const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name) const {
     const bool v_trans = v->nb[1] > v->nb[2];
 
     q = ggml_permute(ctx0, q, 0, 2, 1, 3);
@@ -1201,10 +1722,11 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         cur = ggml_reshape_2d(ctx0, cur, cur->ne[0]*n_head, n_tokens);
     } else {
         ggml_tensor * kq = ggml_mul_mat(ctx0, k, q);
+        ggml_format_name(kq, "blk.%d.kq_mul_mat", il);
 
         // note: this op tends to require high floating point range
         //       while for some models F16 is enough, for others it is not, so we default to F32 here
-        ggml_mul_mat_set_prec(kq, GGML_PREC_F32);
+        // ggml_mul_mat_set_prec(kq, GGML_PREC_F32);
 
         if (arch == LLM_ARCH_GROK) {
             // need to do the following:
@@ -1227,14 +1749,33 @@ ggml_tensor * llm_graph_context::build_attn_mha(
             kq = ggml_add(ctx0, kq, kq_b);
         }
 
-        kq = ggml_soft_max_ext(ctx0, kq, kq_mask, kq_scale, hparams.f_max_alibi_bias);
+        // 检查传入的 act_qinfos_by_name 字典里是否包含了 'softmax' 或 'attn' 的量化信息
+        bool has_softmax_qinfo = false;
+        if (act_qinfos_by_name && !act_qinfos_by_name->empty()) {
+            for (const auto& kv : *act_qinfos_by_name) {
+                if (kv.first.find("softmax") != std::string::npos ) {
+                    has_softmax_qinfo = true;
+                    break;
+                }
+            }
+        }
+        
+        if (has_softmax_qinfo) {
+            kq = ggml_soft_max_ext_q(ctx0, kq, kq_mask, kq_scale, hparams.f_max_alibi_bias);
+            ggml_format_name(kq, "blk.%d.self_attn_softmax", il);
+        } else {
+            kq = ggml_soft_max_ext(ctx0, kq, kq_mask, kq_scale, hparams.f_max_alibi_bias);
+            ggml_format_name(kq, "blk.%d.self_attn_softmax", il);
+        }
+
 
         if (!v_trans) {
             // note: avoid this branch
             v = ggml_cont(ctx0, ggml_transpose(ctx0, v));
         }
-
+    
         ggml_tensor * kqv = ggml_mul_mat(ctx0, v, kq);
+        ggml_format_name(kqv, "blk.%d.kqv_mul_mat", il);
 
         // for MLA with the absorption optimization, we need to "decompress" from MQA back to MHA
         if (v_mla) {
@@ -1280,7 +1821,8 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * kq_b,
         ggml_tensor * v_mla,
             float     kq_scale,
-            int       il) const {
+            int       il,
+            const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name) const {
     GGML_UNUSED(n_tokens);
 
     // these nodes are added to the graph together so that they are not reordered
@@ -1295,7 +1837,7 @@ ggml_tensor * llm_graph_context::build_attn(
     ggml_tensor * k = k_cur;
     ggml_tensor * v = v_cur;
 
-    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale);
+    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale, il, act_qinfos_by_name);
     cb(cur, "kqv_out", il);
 
     if (wo) {
@@ -1344,7 +1886,8 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * kq_b,
         ggml_tensor * v_mla,
             float     kq_scale,
-            int       il) const {
+            int       il,
+            const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name) const {
     // these nodes are added to the graph together so that they are not reordered
     // by doing so, the number of splits in the graph is reduced
     ggml_build_forward_expand(gf, q_cur);
@@ -1365,7 +1908,7 @@ ggml_tensor * llm_graph_context::build_attn(
     ggml_tensor * k = kv_state->get_k(ctx0, il);
     ggml_tensor * v = kv_state->get_v(ctx0, il);
 
-    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale);
+    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale, il, act_qinfos_by_name);
     cb(cur, "kqv_out", il);
 
     if (wo) {
@@ -1424,7 +1967,8 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * kq_b,
         ggml_tensor * v_mla,
             float     kq_scale,
-            int       il) const {
+            int       il,
+            const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name) const {
     // these nodes are added to the graph together so that they are not reordered
     // by doing so, the number of splits in the graph is reduced
     ggml_build_forward_expand(gf, q_cur);
@@ -1449,7 +1993,7 @@ ggml_tensor * llm_graph_context::build_attn(
     ggml_tensor * k = kv_state->get_k(ctx0, il);
     ggml_tensor * v = kv_state->get_v(ctx0, il);
 
-    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale);
+    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale, il, act_qinfos_by_name);
     cb(cur, "kqv_out", il);
 
     if (wo) {
@@ -1491,7 +2035,8 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * kq_b,
         ggml_tensor * v_mla,
             float     kq_scale,
-            int       il) const {
+            int       il,
+        const std::unordered_map<std::string, std::array<float, 2>> * act_qinfos_by_name) const {
     // these nodes are added to the graph together so that they are not reordered
     // by doing so, the number of splits in the graph is reduced
     ggml_build_forward_expand(gf, q_cur);
@@ -1504,7 +2049,7 @@ ggml_tensor * llm_graph_context::build_attn(
     ggml_tensor * k = k_cur;
     ggml_tensor * v = v_cur;
 
-    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale);
+    ggml_tensor * cur = build_attn_mha(gf, q, k, v, kq_b, kq_mask, v_mla, kq_scale, il, act_qinfos_by_name);
     cb(cur, "kqv_out", il);
 
     if (wo) {

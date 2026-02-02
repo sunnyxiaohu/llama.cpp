@@ -2784,6 +2784,14 @@ struct ggml_cplan ggml_graph_plan(
                         }
                     } break;
                 case GGML_OP_ADD:
+                {
+                    if(node->type == GGML_TYPE_Q16_SA) {
+                        cur = ggml_row_size(GGML_TYPE_Q16_SA, ggml_nelements(node->src[0])) * n_tasks;
+                        if (node->src[1]->type == GGML_TYPE_F32) {
+                            cur += ggml_row_size(GGML_TYPE_Q16_SA, ggml_nelements(node->src[1]));
+                        }
+                    }
+                } break;
                 case GGML_OP_ADD1:
                     {
                         if (ggml_is_quantized(node->src[0]->type)) {
@@ -2808,6 +2816,15 @@ struct ggml_cplan ggml_graph_plan(
                             cur = ggml_row_size(vec_dot_type, ggml_nelements(node->src[1]));
                         }
                     } break;
+                case GGML_OP_MUL:
+                {
+                    if(node->type == GGML_TYPE_Q16_SA) {
+                        cur = ggml_row_size(GGML_TYPE_Q16_SA, ggml_nelements(node->src[0])) * n_tasks;
+                        if (node->src[1]->type == GGML_TYPE_F32) {
+                            cur += ggml_row_size(GGML_TYPE_Q16_SA, ggml_nelements(node->src[1]));
+                        }
+                    }
+                } break;
                 case GGML_OP_MUL_MAT_ID:
                     {
                         cur = 0;
@@ -2834,6 +2851,19 @@ struct ggml_cplan ggml_graph_plan(
                         }
                     } break;
                 case GGML_OP_SOFT_MAX:
+                    {
+                        if(node->type == GGML_TYPE_Q16_SA) {
+                            const int64_t ne0 = node->ne[0];
+                            const int64_t ne_total = ggml_nelements(node);
+                            // FP32工作空间 + Q16量化空间 + dp_q空间（存储exp计算结果）+ 对齐缓冲
+                            cur = ggml_type_size(GGML_TYPE_F32) * ne_total * 2 +  // FP32工作数据（*2为安全余量）
+                                ggml_row_size(GGML_TYPE_Q16_SA, ne_total) +      // 量化数据空间
+                                sizeof(int64_t) * ne0 * n_tasks +                // dp_q空间（每线程nc个int64_t）
+                                CACHE_LINE_SIZE * n_tasks * 2;                   // 对齐和缓冲
+                        } else {
+                            cur = ggml_type_size(GGML_TYPE_F32) * node->ne[0] * n_tasks;
+                        } break;
+                    }
                 case GGML_OP_ROPE:
                 case GGML_OP_ROPE_BACK:
                     {
@@ -2964,7 +2994,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         struct ggml_tensor * node = cgraph->nodes[node_n];
         struct ggml_quant_info * qinfo = &cgraph->act_quant_info[node_n];
         if (node->type == GGML_TYPE_Q16_SA && qinfo->name[0] != '\0') {
-            GGML_ASSERT(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_UNARY);
+            GGML_ASSERT(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_UNARY || node->op == GGML_OP_SOFT_MAX || node->op == GGML_OP_MUL || node->op == GGML_OP_ADD);
             const int qk = QK16_SA;
             const int64_t n = ggml_nelements(node);
             const int nb = n / qk;
@@ -2975,7 +3005,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             for (int i = 0; i < nb; i++) {
                 dst_y[i].scale = GGML_FP32_TO_FP16(qinfo->scale);
                 dst_y[i].zero_point = qinfo->zero_point;
-                // GGML_LOG_INFO("%s: %s, scale: %f, zp: %d\n", __func__, node->name, qinfo->scale, qinfo->zero_point);
+                // GGML_LOG_INFO("%s: %s,from %s, scale: %f, zp: %d\n", __func__, qinfo->name,node->name, qinfo->scale, qinfo->zero_point);
             }
             // set input quant info
             if (node->op == GGML_OP_RMS_NORM) {
@@ -2987,6 +3017,14 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
                 float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
                 ggml_set_op_params(node->src[1], input_qinfos, sizeof(input_qinfos));
             }
+            if (node->op == GGML_OP_MUL) {
+                float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
+                ggml_set_op_params(node->src[1], input_qinfos, sizeof(input_qinfos));
+            }
+            if (node->op == GGML_OP_ADD) {
+                float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
+                ggml_set_op_params(node->src[1], input_qinfos, sizeof(input_qinfos));
+            }
             if (node->op == GGML_OP_UNARY) {
                 enum ggml_unary_op uop = ggml_get_unary_op(node);
                 if (uop == GGML_UNARY_OP_SILU) {
@@ -2994,6 +3032,11 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
                     ggml_set_op_params(node->src[0], input_qinfos, sizeof(input_qinfos));
                 }
             }
+            if (node->op == GGML_OP_SOFT_MAX) {
+                float input_qinfos[] = {qinfo->input_scales[0], qinfo->input_zero_points[0], qinfo->input_scales[1], qinfo->input_zero_points[1]};
+                ggml_set_op_params(node->src[0], input_qinfos, sizeof(input_qinfos));
+            }
+
         }
         ggml_compute_forward(&params, node);
 

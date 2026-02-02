@@ -127,6 +127,7 @@ static int llama_model_load(const std::string & fname, std::vector<std::string> 
             return -2;
         }
         model.load_luts();
+        // rope matrices 延迟到 context 创建时加载，以便获取用户设置的 n_ctx
     } catch (const std::exception & err) {
         LLAMA_LOG_ERROR("%s: error loading model: %s\n", __func__, err.what());
         return -1;
