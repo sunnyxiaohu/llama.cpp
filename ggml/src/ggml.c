@@ -1887,11 +1887,18 @@ static struct ggml_tensor * ggml_add_impl(
         bool                  inplace) {
     GGML_ASSERT(ggml_can_repeat(b, a));
 
-    struct ggml_tensor * result = inplace ? ggml_view_tensor(ctx, a) : ggml_dup_tensor(ctx, a);
+    struct ggml_tensor * result = NULL;
+    if (a->type == GGML_TYPE_Q4_SA || a->type == GGML_TYPE_Q16_SA) {
+        result = ggml_new_tensor(ctx, GGML_TYPE_Q16_SA, 4, a->ne);
+    } else {
+        result = inplace ? ggml_view_tensor(ctx, a) : ggml_dup_tensor(ctx, a);
+    }
 
     result->op     = GGML_OP_ADD;
     result->src[0] = a;
     result->src[1] = b;
+    ggml_set_output(a);
+    ggml_set_output(b);
 
     return result;
 }
@@ -2066,12 +2073,20 @@ static struct ggml_tensor * ggml_mul_impl(
         struct ggml_tensor  * b,
         bool                  inplace) {
     GGML_ASSERT(ggml_can_repeat(b, a));
+    struct ggml_tensor * result = NULL;
+    enum ggml_type tensor_type;
 
-    struct ggml_tensor * result = inplace ? ggml_view_tensor(ctx, a) : ggml_dup_tensor(ctx, a);
+    if (a->type == GGML_TYPE_Q4_SA || a->type == GGML_TYPE_Q16_SA) {
+        result = ggml_new_tensor(ctx, GGML_TYPE_Q16_SA, 4, a->ne);
+    } else {
+        result = inplace ? ggml_view_tensor(ctx, a) : ggml_dup_tensor(ctx, a);
+    }
 
     result->op     = GGML_OP_MUL;
     result->src[0] = a;
     result->src[1] = b;
+    ggml_set_output(a);
+    ggml_set_output(b);
 
     return result;
 }
@@ -2604,6 +2619,8 @@ struct ggml_tensor * ggml_silu_q(
     result->op     = GGML_OP_UNARY;
     result->src[0] = a;
 
+    ggml_set_output(a);
+
     return result;
 }
 
@@ -2734,6 +2751,7 @@ struct ggml_tensor * ggml_rms_norm_q(
     result->src[0] = a;
     result->src[1] = mw;
     result->src[2] = lut;
+    ggml_set_output(a);
 
     return result;
 }
@@ -3413,19 +3431,34 @@ struct ggml_tensor * ggml_permute(
 struct ggml_tensor * ggml_transpose(
         struct ggml_context * ctx,
         struct ggml_tensor  * a) {
-    struct ggml_tensor * result = ggml_view_tensor(ctx, a);
-    ggml_format_name(result, "%s (transposed)", a->name);
+    // 对于 Q16_SA 类型，需要实际复制数据并转置，不能只改变 stride
+    // 因为 Q16_SA 是 block 化的，转置会破坏 block 边界对齐
+    if (a->type == GGML_TYPE_Q16_SA) {
+        // 创建新的连续张量，维度转置
+        struct ggml_tensor * result = ggml_new_tensor(ctx, a->type, 4, 
+            (int64_t[]){a->ne[1], a->ne[0], a->ne[2], a->ne[3]});
+        ggml_format_name(result, "%s (transposed)", a->name);
 
-    result->ne[0] = a->ne[1];
-    result->ne[1] = a->ne[0];
+        result->op     = GGML_OP_TRANSPOSE;
+        result->src[0] = a;
 
-    result->nb[0] = a->nb[1];
-    result->nb[1] = a->nb[0];
+        return result;
+    } else {
+        // 对于其他类型，使用 view 方式（只改变 stride）
+        struct ggml_tensor * result = ggml_view_tensor(ctx, a);
+        ggml_format_name(result, "%s (transposed)", a->name);
 
-    result->op     = GGML_OP_TRANSPOSE;
-    result->src[0] = a;
+        result->ne[0] = a->ne[1];
+        result->ne[1] = a->ne[0];
 
-    return result;
+        result->nb[0] = a->nb[1];
+        result->nb[1] = a->nb[0];
+
+        result->op     = GGML_OP_TRANSPOSE;
+        result->src[0] = a;
+
+        return result;
+    }
 }
 
 // ggml_get_rows
@@ -3441,6 +3474,10 @@ struct ggml_tensor * ggml_get_rows(
     // TODO: implement non F32 return
     enum ggml_type type = GGML_TYPE_F32;
     if (a->type == GGML_TYPE_I32) {
+        type = a->type;
+    }
+    // 支持 Q16_SA 保持量化类型
+    if (a->type == GGML_TYPE_Q16_SA) {
         type = a->type;
     }
     struct ggml_tensor * result = ggml_new_tensor_4d(ctx, type, a->ne[0], b->ne[0], b->ne[1], b->ne[2]);
@@ -3620,6 +3657,8 @@ static struct ggml_tensor * ggml_soft_max_impl_q(
     result->src[0] = a;
     result->src[1] = mask;
     result->src[2] = result_fake;
+
+    ggml_set_output(a);
 
     return result;
 }
@@ -6322,13 +6361,23 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
         struct ggml_tensor * node = cgraph->nodes[i];
         struct ggml_quant_info * qinfo = &cgraph->act_quant_info[i];
         qinfo->name[0] = '\0';
+        
+        // if (node->op == GGML_OP_RMS_NORM && node->name != NULL && strcmp(node->name, "result_norm") == 0) {
+        // // if (node->op == GGML_OP_RMS_NORM ) {
+        //     // 在这里设置断点，或者使用 __builtin_trap() 强制中断
+        //     printf("=====\n");
+        // }
+        // 打印每个 node 的名字和类型
+        GGML_LOG_DEBUG("%s: node[%d] name=%s, type=%s, op=%s\n", 
+            __func__, i, node->name ? node->name : "(null)", 
+            ggml_type_name(node->type), ggml_op_name(node->op));
         // 处理该节点激活的量化信息
         // TDL: 支持更多的op和类型
         if (node->type == GGML_TYPE_Q16_SA) {
-            if (!(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_UNARY )) {
+            if (!(node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_UNARY || node->op == GGML_OP_SOFT_MAX || node->op == GGML_OP_MUL || node->op == GGML_OP_ADD)) {
                 continue;
             };
-            char expected_name[256];
+            char expected_name[256] = {0};  // 初始化为全0，避免残留上一个循环的值
             // 不含weight的node，通过特殊规则进行匹配
             if (node->op == GGML_OP_UNARY) {
                 enum ggml_unary_op uop = ggml_get_unary_op(node);
@@ -6338,6 +6387,40 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
                 }
                 const char* num = node->name + 9;
                 snprintf(expected_name, sizeof(expected_name), "blk.%s.ffn.act_fn", num);
+            } else if (node->op == GGML_OP_MUL) {
+                // 处理 ffn_gate_par 节点，获取 dot 的量化信息
+                const char* prefix = strstr(node->name, "ffn_gate_par-");
+                if (prefix != NULL) {
+                    const char* num = prefix + strlen("ffn_gate_par-");
+                    snprintf(expected_name, sizeof(expected_name), "blk.%s.ffn.dot", num);
+                }
+            } else if (node->op == GGML_OP_ADD) {
+                // 处理 ffn_inp 和 l_out 节点，获取 add 的量化信息
+                // ffn_inp 从 model.layers.{bid}.add1 获取，l_out 从 model.layers.{bid}.add2 获取
+                // 注意：ffn_add 的名字会被后续的 cb 覆盖为 l_out，所以只用 l_out 来匹配 add2
+                const char* prefix = strstr(node->name, "ffn_inp-");
+                const char* suffix = "add1";
+                int offset = 8; // "ffn_inp-" 是 8 个字符（包括连字符）
+                if (prefix == NULL && strstr(node->name, "l_out") != NULL) {
+                    // l_out 对应 ffn_add，从 add2 获取量化信息
+                    prefix = strstr(node->name, "l_out-");
+                    suffix = "add2";
+                    offset = 6; // "l_out-" 是 6 个字符（包括连字符）
+                }
+                if (prefix != NULL) {
+                    const char* num = prefix + offset;
+                    snprintf(expected_name, sizeof(expected_name), "blk.%s.%s", num, suffix);
+                }
+            } else if (node->op == GGML_OP_SOFT_MAX) {
+                const char* num_start = node->name + 4;
+                char num_str[32] = {0};
+                int num_len = 0;
+                while (num_start[num_len] >= '0' && num_start[num_len] <= '9') {
+                    num_str[num_len] = num_start[num_len];
+                    num_len++;
+                }
+                num_str[num_len] = '\0';
+                snprintf(expected_name, sizeof(expected_name), "blk.%s.attn_softmax", num_str);
             } else { // 含weight的node，通过weight对应的node名前缀进行匹配
                 struct ggml_tensor * weight = NULL;
                 if (node->op == GGML_OP_MUL_MAT) {
@@ -6349,14 +6432,53 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
                 if (!(weight->type == GGML_TYPE_Q4_SA || weight->type == GGML_TYPE_Q16_SA)){
                     continue;
                 }
-                const size_t weight_prefix_len = strlen(weight->name) - strlen(".weight");
-                strncpy(expected_name, weight->name, weight_prefix_len);
-                expected_name[weight_prefix_len] = '\0';
+                
+                // 对于 rope 相关的 MUL_MAT（node 名字包含 "attn_rot_mulmat"），使用 node 的名字来匹配
+                // 因为 rope_rot_matrices_precomputed 是共享张量，每次使用时名字会被覆盖
+                if (node->op == GGML_OP_MUL_MAT && strstr(node->name, "attn_rot_mulmat") != NULL) {
+                    // 从 node 名字中提取前缀，例如 "blk.0.attn_rot_mulmat_q" -> "blk.0.attn_rot_embd_q"
+                    const char* mulmat_pos = strstr(node->name, "attn_rot_mulmat");
+                    if (mulmat_pos != NULL) {
+                        size_t prefix_len = mulmat_pos - node->name;
+                        strncpy(expected_name, node->name, prefix_len);
+                        expected_name[prefix_len] = '\0';
+                        // 将 "attn_rot_mulmat" 替换为 "attn_rot_embd"
+                        strcat(expected_name, "attn_rot_embd");
+                        const char* type_suffix = mulmat_pos + strlen("attn_rot_mulmat");
+                        strcat(expected_name, type_suffix);
+                    } else {
+                        // 如果找不到 "attn_rot_mulmat"，回退到使用 weight 名字
+                        const size_t weight_prefix_len = strlen(weight->name) - strlen(".weight");
+                        strncpy(expected_name, weight->name, weight_prefix_len);
+                        expected_name[weight_prefix_len] = '\0';
+                    }
+                } else if (node->op == GGML_OP_MUL_MAT && (strstr(node->name, "kq_mul_mat") != NULL || strstr(node->name, "kqv_mul_mat") != NULL)) {
+                    // 对于 kq_mul_mat 和 kqv_mul_mat，直接使用 node 的名字来匹配
+                    // 因为 quant_name 里面的名字和 kq_mul_mat、kqv_mul_mat 是对应好的
+                    strncpy(expected_name, node->name, sizeof(expected_name) - 1);
+                    expected_name[sizeof(expected_name) - 1] = '\0';
+                } else {
+                    // 其他情况，使用 weight 名字
+                    const size_t weight_prefix_len = strlen(weight->name) - strlen(".weight");
+                    strncpy(expected_name, weight->name, weight_prefix_len);
+                    expected_name[weight_prefix_len] = '\0';
+                }
             }
             for (int j = 0; j < n_qinfos; j++) {
                 const char* quant_name = names[j];
                 if (strstr(quant_name, expected_name) == NULL) {
                     continue;
+                }
+                // 当 op 类型为 MUL_MAT 时，quant_name 中不能包含 "norm"，避免匹配到 norm 相关的量化信息
+                if (node->op == GGML_OP_MUL_MAT && strstr(quant_name, "norm") != NULL) {
+                    continue;
+                }
+                // 对于 lm_head 节点，只匹配 output.input_act_fake_quant 和 output.output_act_fake_quant
+                if (node->name != NULL && strstr(node->name, "lm_head") != NULL) {
+                    if (strcmp(quant_name, "output.input_act_fake_quant") != 0 && 
+                        strcmp(quant_name, "output.output_act_fake_quant") != 0) {
+                        continue;
+                    }
                 }
                 strncpy(qinfo->name, quant_name, sizeof(qinfo->name) - 1);
                 qinfo->name[sizeof(qinfo->name) - 1] = '\0';
@@ -6375,7 +6497,7 @@ void ggml_graph_set_qinfos(struct ggml_cgraph * cgraph, const char ** names, flo
                         qinfo->input_zero_points[idx] = zero_points[j];
                     }
                 }
-
+                
                 // 更新计数和日志
                 cgraph->n_qinfos++;
                 GGML_LOG_DEBUG("%s: find [%d] qinfo %s, by using %s, with scale: %.6f, zp: %d\n",
