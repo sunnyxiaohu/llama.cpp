@@ -809,7 +809,7 @@ static __device__ __forceinline__ void vec_dot_q4_SA_q16_SA_dp4a(
 #pragma unroll
             for (int i0 = 0; i0 < mmq_y; i0 += WARP_SIZE) {
                 const int i = i0 + threadIdx.x;
-                const int kyqs = 0; // QI16_SA * ((k01/4) / (QI16_SA/4)) + (k01/4) % (QI16_SA/4);
+                const int kyqs = k01; // k01块的偏移
                 
                 // u[] 存储 16 个 int，按交错顺序填充以匹配 Q4_SA 的存储方式
                 // Q4_SA 存储: qs[j] = {A[j], A[j+16]}，即低4位是元素j，高4位是元素j+16
@@ -819,6 +819,7 @@ static __device__ __forceinline__ void vec_dot_q4_SA_q16_SA_dp4a(
 
 #pragma unroll
                 for (int l = 0; l < VDR_Q4_SA_Q16_SA_MMQ; ++l) {
+                    // （每 l 处理 4 个交错对）                 
                     u[4*l+0] = y_qs[j*MMQ_TILE_Y_K_SA + kyqs +  2*l];
                     u[4*l+1] = y_qs[j*MMQ_TILE_Y_K_SA + kyqs + (2*l + 1)];
                     u[4*l+2] = y_qs[j*MMQ_TILE_Y_K_SA + kyqs + (2*l + 8)];
@@ -853,21 +854,6 @@ static __device__ __forceinline__ void vec_dot_q4_SA_q16_SA_dp4a(
                 //     u[4*l+2] = (int)((y1u & 0xFFFFu) | ((y9u & 0xFFFFu) << 16));                       // {B[kb+2], B[kb+18]}
                 //     u[4*l+3] = (int)(((y1u >> 16) & 0xFFFFu) | (((y9u >> 16) & 0xFFFFu) << 16));       // {B[kb+3], B[kb+19]}
                 // }
-
-                // const int row_base = j * MMQ_TILE_Y_K_Q16_SA;
-                // const float * y_scale_row = (const float *) (y_base + row_base);
-                // const int16_t * y_zp_row = (const int16_t *) (y_base + row_base + 4);
-                // const float y_scale_val = y_scale_row[0];
-                // const int16_t y_zp_val = y_zp_row[0];
-
-                // const float x_scale = x_df[i*(WARP_SIZE/QI4_SA) + i/QI4_SA + k0/(QR4_SA*QI4_SA)];
-                // const int v0 = x_qs[i*(WARP_SIZE + 1) + k0/QR4_SA];
-
-                // // k0/QR4_SA = k0/2 是 x_qs 中的 int 偏移
-                // float dot_result = vec_dot_q4_SA_q16_SA_impl<VDR_Q4_SA_Q16_SA_MMQ>
-                //     (&x_qs[i*(WARP_SIZE + 1) + k0/QR4_SA], u,
-                //      x_scale, y_scale_val, y_zp_val);
-                // sum[j0/nwarps*mmq_y/WARP_SIZE + i0/WARP_SIZE] += dot_result;
             }
         }
     }
@@ -2909,10 +2895,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     extern __shared__ int data_mul_mat_q[];
     int * tile_y = data_mul_mat_q + mmq_x;
     int * tile_x;
-    // if (type == GGML_TYPE_Q4_SA) {
-    //     // 对于Q4_SA x Q16_SA，y是Q16_SA格式，需要用适当的大小分配内存
-    //     tile_x = tile_y + GGML_PAD(mmq_x*MMQ_TILE_Y_K_Q16_SA, nwarps*WARP_SIZE);
-    // } else 
+
     if ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA)) {
         tile_x = tile_y + GGML_PAD(mmq_x*MMQ_TILE_Y_K_SA, nwarps*WARP_SIZE);
     } else {
@@ -2939,37 +2922,6 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
         load_tiles(x, tile_x, offset_x + kb0, tile_x_max_i, stride_row_x);
 
-//         if (type == GGML_TYPE_Q4_SA) {
-//             // For Q4_SA x Q16_SA, we need to load Q16_SA blocks
-//             // ncols_y 是 B 矩阵的行数（n 维度）
-//             const int block_size_ints = sizeof(block_q16_SA_mmq) / sizeof(int);
-//             const int max_row = min(mmq_x, (int)ncols_y);
-            
-//             // kb0_q16 是 Q16_SA_mmq 的 k 方向块索引
-//             // Y 布局: [k_blocks][n_rows][block_size_ints]
-//             // stride = ncols_y * block_size_ints
-//             const int kb0_q16 = (type == GGML_TYPE_Q4_SA) ? kb0 / 4 : kb0; // 4 个 Q4_SA 对应 1 个 Q16_SA
-//             const int * by0 = y_int + kb0_q16 * ncols_y * block_size_ints;
-            
-// #pragma unroll
-//             for (int l0 = 0; l0 < mmq_x*MMQ_TILE_Y_K_Q16_SA; l0 += nwarps*WARP_SIZE) {
-//                 int l = l0 + threadIdx.y*WARP_SIZE + threadIdx.x;
-
-//                 if (l < mmq_x*MMQ_TILE_Y_K_Q16_SA) {
-//                     const int row_in_tile = l / MMQ_TILE_Y_K_Q16_SA;
-//                     const int offset_in_row = l % MMQ_TILE_Y_K_Q16_SA;
-                    
-//                     if (row_in_tile < max_row && offset_in_row < MMQ_TILE_Y_K_Q16_SA) {
-//                         // 列 kb0_q16、行 row_in_tile：偏移量 = 行内索引 × 块大小（整型单位） + 行内偏移量
-//                         // by0 指向列 kb0_q16 的起始位置
-//                         const int offset = row_in_tile * block_size_ints + offset_in_row;
-//                         tile_y[l] = by0[offset];
-//                     } else {
-//                         tile_y[l] = 0;
-//                     }
-//                 }
-//             }
-//         } else 
         if ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA)) {
             const int * by0 = y + ncols_y*(kb0*(qk*sizeof(block_q16_SA_mmq) / (4*QK16_SA*sizeof(int))) + 0*sizeof(block_q16_SA_mmq)/sizeof(int));
 #pragma unroll
@@ -2994,50 +2946,6 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
         __syncthreads();
 
-//         if (type == GGML_TYPE_Q4_SA) {
-//             const int block_size_ints = sizeof(block_q16_SA_mmq) / sizeof(int);
-//             const int max_row = min(mmq_x, (int)ncols_y);
-            
-//             // 计算当前迭代实际处理的 block 数量
-//             const int blocks_in_this_iter = min(blocks_per_iter, kb0_stop - kb0);
-            
-//             // Convert kb0 to Q16_SA_mmq index and get the second block
-//             const int kb0_q16_plus1 = (type == GGML_TYPE_Q4_SA) ? kb0 / 4 + 1 : kb0 + 1;
-            
-//             // 仅在当前迭代确实需要时，才加载第二个数据块
-//             // 只有满足以下两个条件，才需要第二个数据块：
-//             // 1.  当前迭代包含的数据块数量超过 WARP_SIZE 对应的块数
-//             //     - 对于 Q4_SA：需要 > 4 个块（4 个 Q4_SA block = 1 个 Q16_SA block，WARP_SIZE=32 对应 4 个 Q4_SA block）
-//             //     - 对于 Q16_SA：需要 > 1 个块（WARP_SIZE=32 对应 1 个 Q16_SA block）
-//             // 2.  第二个 Q16_SA_mmq 数据块处于 K 维度的有效范围内
-//             // 对于 Q4_SA：需要将 Q16_SA 块索引转换为 Q4_SA 块索引（乘以 4）再比较
-//             // 对于 Q16_SA：直接比较 Q16_SA 块索引
-//             const bool need_second_block = ((type == GGML_TYPE_Q4_SA) ? (blocks_in_this_iter > 4) : (blocks_in_this_iter > 1)) && 
-//                 ((type == GGML_TYPE_Q4_SA) ? (kb0_q16_plus1 * 4 < kb0_stop) : (kb0_q16_plus1 < kb0_stop));
-                
-            
-//             // Y 布局: [k_blocks][n_rows][block_size_ints]
-//             // stride = ncols_y * block_size_ints
-//             const int * by0 = need_second_block ? (y_int + kb0_q16_plus1 * ncols_y * block_size_ints) : y_int;
-            
-// #pragma unroll
-//             for (int l0 = 0; l0 < mmq_x*MMQ_TILE_Y_K_Q16_SA; l0 += nwarps*WARP_SIZE) {
-//                 int l = l0 + threadIdx.y*WARP_SIZE + threadIdx.x;
-
-//                 if (l < mmq_x*MMQ_TILE_Y_K_Q16_SA) {
-//                     const int row_in_tile = l / MMQ_TILE_Y_K_Q16_SA;
-//                     const int offset_in_row = l % MMQ_TILE_Y_K_Q16_SA;
-                    
-//                     if (need_second_block && row_in_tile < max_row && offset_in_row < MMQ_TILE_Y_K_Q16_SA) {
-//                         // 列 kb0_q16_plus1、行 row_in_tile：偏移量 = 行内索引 × 块大小（整型单位） + 行内偏移量
-//                         const int offset = row_in_tile * block_size_ints + offset_in_row;
-//                         tile_y[l] = by0[offset];
-//                     } else {
-//                         tile_y[l] = 0;
-//                     }
-//                 }
-//             }
-//         } else 
         if ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA)) {
             const int * by0 = y + ncols_y*(kb0*(qk*sizeof(block_q16_SA_mmq) / (4*QK16_SA*sizeof(int))) + 1*sizeof(block_q16_SA_mmq)/sizeof(int));
 #pragma unroll
@@ -3059,15 +2967,6 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
         __syncthreads();
 
-        // if (type == GGML_TYPE_Q4_SA) {
-        //     // 计算当前迭代实际处理的 block 数量
-        //     const int blocks_in_this_iter = min(blocks_per_iter, kb0_stop - kb0);
-        //     // 对于 Q4_SA：需要 > 4 个块才调用第二个 vec_dot（处理第二个 WARP_SIZE 的数据）
-        //     // 对于 Q16_SA：需要 > 1 个块才调用第二个 vec_dot（处理第二个 WARP_SIZE 的数据）
-        //     if ((type == GGML_TYPE_Q4_SA) ? (blocks_in_this_iter > 4) : (blocks_in_this_iter > 1)) {
-        //         vec_dot(tile_x, tile_y, sum, WARP_SIZE);
-        //     }
-        // } else 
         if ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA)) {
             vec_dot(tile_x, tile_y, sum, 2*WARP_SIZE);
         } else {

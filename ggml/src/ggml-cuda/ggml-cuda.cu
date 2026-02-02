@@ -61,51 +61,6 @@
 #include <string>
 #include <vector>
 
-static std::vector<float> tensor_to_float(const ggml_tensor * t) {
-    std::vector<float> tv;
-    tv.reserve(ggml_nelements(t));
-
-    std::vector<uint8_t> buf(ggml_nbytes(t));
-    ggml_backend_tensor_get(t, buf.data(), 0, ggml_nbytes(t));
-
-    const auto * tt = ggml_get_type_traits(t->type);
-    size_t bs = ggml_blck_size(t->type);
-    std::vector<float> vq(ggml_blck_size(t->type));
-    bool quantized = ggml_is_quantized(t->type);
-
-    // access elements by index to avoid gaps in views
-    for (int64_t i3 = 0; i3 < t->ne[3]; i3++) {
-        for (int64_t i2 = 0; i2 < t->ne[2]; i2++) {
-            for (int64_t i1 = 0; i1 < t->ne[1]; i1++) {
-                for (int64_t i0 = 0; i0 < t->ne[0]; i0 += bs) {
-                    size_t i = i3*t->nb[3] + i2*t->nb[2] + i1*t->nb[1] + i0/bs*t->nb[0];
-                    if (t->type == GGML_TYPE_F16) {
-                        tv.push_back(ggml_fp16_to_fp32(*(ggml_fp16_t*)&buf[i]));
-                    } else if (t->type == GGML_TYPE_BF16) {
-                        tv.push_back(ggml_bf16_to_fp32(*(ggml_bf16_t*)&buf[i]));
-                    } else if (t->type == GGML_TYPE_F32) {
-                        tv.push_back(*(float *) &buf[i]);
-                    } else if (t->type == GGML_TYPE_I64) {
-                        tv.push_back((float)*(int64_t *) &buf[i]);
-                    } else if (t->type == GGML_TYPE_I32) {
-                        tv.push_back((float)*(int32_t *) &buf[i]);
-                    } else if (t->type == GGML_TYPE_I16) {
-                        tv.push_back((float)*(int16_t *) &buf[i]);
-                    } else if (t->type == GGML_TYPE_I8) {
-                        tv.push_back((float)*(int8_t *) &buf[i]);
-                    } else if (quantized) {
-                        tt->to_float(&buf[i], vq.data(), bs);
-                        tv.insert(tv.end(), vq.begin(), vq.end());
-                    } else {
-                        GGML_ABORT("fatal error");
-                    }
-                }
-            }
-        }
-    }
-
-    return tv;
-}
 
 static_assert(sizeof(half) == sizeof(ggml_fp16_t), "wrong fp16 size");
 
@@ -1998,46 +1953,6 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         any_gpus_without_fp16_mma = any_gpus_without_fp16_mma || !fp16_mma_hardware_available(cc);
     }
 
-    // Check if stream is capturing (CUDA graph capture mode)
-    // In capture mode, we cannot use cudaStreamSynchronize or read from device memory
-    cudaStreamCaptureStatus capture_status = cudaStreamCaptureStatusNone;
-    cudaError_t err = cudaStreamIsCapturing(ctx.stream(), &capture_status);
-    // If query fails, assume not capturing to be safe
-    const bool is_capturing = (err == cudaSuccess && capture_status != cudaStreamCaptureStatusNone);
-
-    // debug helpers (only when not capturing)
-    //printf("src0: %8d %8d %8d %8d\n", src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3]);
-    //printf("      %8d %8d %8d %8d\n", src0->nb[0], src0->nb[1], src0->nb[2], src0->nb[3]);
-    //printf("src1: %8d %8d %8d %8d\n", src1->ne[0], src1->ne[1], src1->ne[2], src1->ne[3]);
-    //printf("      %8d %8d %8d %8d\n", src1->nb[0], src1->nb[1], src1->nb[2], src1->nb[3]);
-    //printf("src0 is contiguous %d, transposed %d, type = %s, name = %s\n", ggml_is_contiguous(src0), ggml_is_transposed(src0), ggml_type_name(src0->type), src0->name);
-    //printf("src1 is contiguous %d, transposed %d, type = %s, name = %s\n", ggml_is_contiguous(src1), ggml_is_transposed(src1), ggml_type_name(src1->type), src1->name);
-    std::vector<float> f1, f2, f3, f4;
-    const int64_t k_dim = src0->ne[0];
-    const int64_t m_dim = src0->ne[1];
-    if (!is_capturing) {
-        f1 = tensor_to_float(src0);
-        f2 = tensor_to_float(src1);
-        // printf("init src0 (%d, %d) to\n", m_dim, k_dim);
-        // for (int i = 0; i < m_dim; i++) {
-        //     for (int j = 0; j < k_dim; j++) {
-        //         printf("%9.6f ", f1[i*k_dim+j]);
-        //     }
-        //     printf("\n");                     
-        // }
-        // printf("\n");                
-        // const int64_t n_dim = src1->ne[1];
-        // printf("init src1 (%d, %d) to\n", k_dim, n_dim);
-        // for (int i = 0; i < n_dim; i++) {
-        //     for (int j = 0; j < k_dim; j++) {
-        //         printf("%9.6f ", f2[i*k_dim+j]);
-        //     }
-        //     printf("\n");
-        // }
-        // printf("\n");
-        f3 = tensor_to_float(dst);
-    }
-
     if (!split && use_mul_mat_vec && (src0->ne[1] <= MMV_MAX_ROWS || any_gpus_without_fp16_mma)) {
         // the custom F16 vector kernel can be used over batched cuBLAS GEMM
         // but this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
@@ -2059,21 +1974,7 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     } else {
         ggml_cuda_op_mul_mat(ctx, src0, src1, dst, ggml_cuda_op_mul_mat_cublas, nullptr);
     }
-    
-    // Only synchronize and read results when not capturing (debug code)
-    if (!is_capturing) {
-        CUDA_CHECK(cudaStreamSynchronize(ctx.stream()));
-        f4 = tensor_to_float(dst);
 
-        // printf("compute dst (%d, %d) to\n", m_dim, n_dim);
-        // for (int i = 0; i < n_dim; i++) {
-        //     for (int j = 0; j < m_dim; j++) {
-        //         printf("%9.6f -> %9.6f ", f3[i*m_dim+j], f4[i*m_dim+j]);
-        //     }
-        //     printf("\n");
-        // }
-        // printf("\n");
-    }
 }
 
 static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
