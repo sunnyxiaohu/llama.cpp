@@ -2925,12 +2925,18 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
         load_tiles(x, tile_x, offset_x + kb0, tile_x_max_i, stride_row_x);
 
         if ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA)) {
-            const int * by0 = y + ncols_y*(kb0*(qk*sizeof(block_q16_SA_mmq) / (4*QK16_SA*sizeof(int))) + 0*sizeof(block_q16_SA_mmq)/sizeof(int));
+            // const int * by0 = y + ncols_y*(kb0*(qk*sizeof(block_q16_SA_mmq) / (4*QK16_SA*sizeof(int))) + 0*sizeof(block_q16_SA_mmq)/sizeof(int));
+            // y 布局: y[(kblock * ncols_y + col) * 72 + offset], 需按列复制
+            const int kblock0 = kb0 / 4;
 #pragma unroll
             for (int l0 = 0; l0 < mmq_x*MMQ_TILE_Y_K_SA; l0 += nwarps*WARP_SIZE) {
                 int l = l0 + threadIdx.y*WARP_SIZE + threadIdx.x;
-
-                tile_y[l] = by0[l];
+                // tile_y[l] = by0[l];
+                if (l < mmq_x*MMQ_TILE_Y_K_SA) {
+                    const int col = l / MMQ_TILE_Y_K_SA;
+                    const int offset = l % MMQ_TILE_Y_K_SA;
+                    tile_y[l] = y[(kblock0 * ncols_y + col) * MMQ_TILE_Y_K_SA + offset];
+                }
             }
         } else {
             // For other types, use the original Q8_1 format
@@ -2949,12 +2955,17 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
         __syncthreads();
 
         if ((type == GGML_TYPE_Q4_SA) || (type == GGML_TYPE_Q16_SA)) {
-            const int * by0 = y + ncols_y*(kb0*(qk*sizeof(block_q16_SA_mmq) / (4*QK16_SA*sizeof(int))) + 1*sizeof(block_q16_SA_mmq)/sizeof(int));
+            // const int * by0 = y + ncols_y*(kb0*(qk*sizeof(block_q16_SA_mmq) / (4*QK16_SA*sizeof(int))) + 1*sizeof(block_q16_SA_mmq)/sizeof(int));
+            const int kblock1 = kb0 / 4 + 1;
 #pragma unroll
             for (int l0 = 0; l0 < mmq_x*MMQ_TILE_Y_K_SA; l0 += nwarps*WARP_SIZE) {
                 int l = l0 + threadIdx.y*WARP_SIZE + threadIdx.x;
-
-                tile_y[l] = by0[l];
+                // tile_y[l] = by0[l];
+                // if (l < mmq_x*MMQ_TILE_Y_K_SA) {
+                    const int col = l / MMQ_TILE_Y_K_SA;
+                    const int offset = l % MMQ_TILE_Y_K_SA;
+                    tile_y[l] = y[(kblock1 * ncols_y + col) * MMQ_TILE_Y_K_SA + offset];
+                // }
             }
         } else {
             // For other types, use the original Q8_1 format

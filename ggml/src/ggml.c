@@ -3442,6 +3442,8 @@ struct ggml_tensor * ggml_transpose(
         result->op     = GGML_OP_TRANSPOSE;
         result->src[0] = a;
 
+        ggml_set_output(a);
+
         return result;
     } else {
         // 对于其他类型，使用 view 方式（只改变 stride）

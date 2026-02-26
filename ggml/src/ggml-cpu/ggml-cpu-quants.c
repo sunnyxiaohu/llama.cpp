@@ -13992,8 +13992,8 @@ void ggml_vec_dot_q16_SA_q16_SA(int n, void * s2, size_t bs, const void * GGML_R
         // int64_t csum = 0;
 
         for (int j = 0; j < qk; ++j) {
-            const int v0 = x[ib].qs[j] - x[ib].zero_point;
-            const int v1 = y[ib].qs[j] - y[ib].zero_point;
+            const int64_t v0 = x[ib].qs[j] - x[ib].zero_point;
+            const int64_t v1 = y[ib].qs[j] - y[ib].zero_point;
             sumi0 += (v0 * v1);
             // bsum += v0;   
             // csum += v1;

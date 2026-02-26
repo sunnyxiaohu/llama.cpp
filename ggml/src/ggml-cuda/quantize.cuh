@@ -41,3 +41,9 @@ void quantize_row_q16_SA_cuda(
 void dequantize_and_quantize_f32_to_q16_sa_cuda(
         const float * f32_data, block_q16_SA * q16_data,
         int64_t n_elements, cudaStream_t stream);
+
+void convert_q16_SA_to_mmq_cuda(
+        const block_q16_SA * x, block_q16_SA_mmq * y,
+        const int64_t ne0, const int64_t ne1, const int64_t ne2, const int64_t ne3,
+        const int64_t s01, const int64_t s02, const int64_t s03,
+        const int64_t ne0_padded, cudaStream_t stream);

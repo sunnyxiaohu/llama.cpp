@@ -101,3 +101,13 @@ static __device__ __forceinline__ void dequantize_q8_0(const void * vx, const in
     v.y *= d;
 #endif // GGML_CUDA_F16
 }
+
+static __device__ __forceinline__ void dequantize_q16_SA(const void * vx, const int64_t ib, const int iqs, dfloat2 & v){
+    const block_q16_SA * x = (const block_q16_SA *) vx;
+
+    const float d = __half2float(x[ib].scale);
+    const float zp = (float)x[ib].zero_point;
+
+    v.x = ((float)x[ib].qs[iqs + 0] - zp) * d;
+    v.y = ((float)x[ib].qs[iqs + 1] - zp) * d;
+}

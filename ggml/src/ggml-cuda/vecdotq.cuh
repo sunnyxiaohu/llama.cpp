@@ -128,12 +128,12 @@ template <int vdr> static __device__ __forceinline__ float vec_dot_q16_SA_q16_SA
         const int16_t q16_1_0 = (int16_t)(u[i] & 0xFFFF);
         const int16_t q16_1_1 = (int16_t)(u[i] >> 16);
 
-        // 点积
-        sumi += q16_0_0 * q16_1_0 + q16_0_1 * q16_1_1;
+        // 先将int16_t显式转为int64_t再相乘，避免16位整型溢出
+        sumi += (int64_t)q16_0_0 * q16_1_0 + (int64_t)q16_0_1 * q16_1_1;
 
-        // 累加 q16 值用于零点调整
-        sumq16_0 += q16_0_0 + q16_0_1;
-        sumq16 += q16_1_0 + q16_1_1;
+        // 累加 q16 值用于零点调整（这里是加法，int16_t转int64_t无溢出风险，但显式转换更规范）
+        sumq16_0 += (int64_t)q16_0_0 + q16_0_1;
+        sumq16 += (int64_t)q16_1_0 + q16_1_1;
     }
 
     // Q16_SA: x = d16_0 * (q16_0 - zp16_0)
@@ -143,7 +143,7 @@ template <int vdr> static __device__ __forceinline__ float vec_dot_q16_SA_q16_SA
     //      = d16_0 * d16 * (sum(q16_0*q16) - zp16*sum(q16_0) - zp16_0*sum(q16) + zp16*zp16_0*count)
     // 其中 count = 2*vdr（每个 int 包含 2 个 int16_t，循环 vdr 次）
     const int count = 2 * vdr;
-    return d16_0 * d16 * (sumi - zp16 * sumq16_0 - zp16_0 * sumq16 + zp16 * zp16_0 * count);
+    return d16_0 * d16 * (sumi - (int64_t)zp16 * sumq16_0 - (int64_t)zp16_0 * sumq16 + (int64_t)zp16 * zp16_0 * count);
 }
 
 #define VDR_Q4_1_Q8_1_MMVQ 2

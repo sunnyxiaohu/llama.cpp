@@ -74,7 +74,7 @@ static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, con
 
 void ggml_cuda_mul_mat_q(
         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-    GGML_ASSERT(        src1->type == GGML_TYPE_F32);
+    // GGML_ASSERT(        src1->type == GGML_TYPE_F32);
     // GGML_ASSERT(        dst->type  == GGML_TYPE_F32);
     GGML_ASSERT(!ids || ids->type  == GGML_TYPE_I32); // Optional, used for batched GGML_MUL_MAT_ID.
 
@@ -97,12 +97,12 @@ void ggml_cuda_mul_mat_q(
     float       *  dst_d = (float       *)  dst->data;
 
     // If src0 is a temporary compute buffer, clear any potential padding.
-    if (ggml_backend_buffer_get_usage(src0->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE) {
+    // Skip for view tensors since they share data with the source tensor.
+    if (ggml_backend_buffer_get_usage(src0->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE && !src0->view_src) {
         const size_t size_data  = ggml_nbytes(src0);
         const size_t size_alloc = ggml_backend_buffer_get_alloc_size(src0->buffer, src0);
         if (size_alloc > size_data) {
             GGML_ASSERT(ggml_is_contiguously_allocated(src0));
-            GGML_ASSERT(!src0->view_src);
             CUDA_CHECK(cudaMemsetAsync((char *) src0->data + size_data, 0, size_alloc - size_data, stream));
         }
     }
@@ -124,7 +124,9 @@ void ggml_cuda_mul_mat_q(
             // 为Q16_SA输出额外申请浮点类型内存
             ggml_cuda_pool_alloc<float> dst_q16_SA(ctx.pool(), ne0 * ne1 * ne2 * ne3);
             dst_d = (float *) dst_q16_SA.get();
-            const size_t nbytes_src1_q16_SA = ne13*ne12 * ne11*ne10_padded * sizeof(block_q16_SA)/QK16_SA +
+            // const size_t nbytes_src1_q16_SA = ne13*ne12 * ne11*ne10_padded * sizeof(block_q16_SA)/QK16_SA +
+            const int64_t n_blocks_mmq_per_row = (ne10_padded + 4*QK16_SA - 1) / (4*QK16_SA);
+            const size_t nbytes_src1_q16_SA = ne13*ne12 * ne11*n_blocks_mmq_per_row * sizeof(block_q16_SA_mmq) +
                 get_mmq_x_max_host(cc)*sizeof(block_q16_SA_mmq);
             ggml_cuda_pool_alloc<char> src1_q16_SA(ctx.pool(), nbytes_src1_q16_SA);
             
@@ -135,6 +137,15 @@ void ggml_cuda_mul_mat_q(
                 // If src1 is already Q16_SA, we can use it directly
                 // Just copy it to our format
                 // Implementation would depend on exact data layout requirements
+                const int64_t s11 = src1->nb[1] / sizeof(block_q16_SA);
+                const int64_t s12 = src1->nb[2] / sizeof(block_q16_SA);
+                const int64_t s13 = src1->nb[3] / sizeof(block_q16_SA);
+                const block_q16_SA * src1_q16_SA_data = (const block_q16_SA *) src1->data;
+                convert_q16_SA_to_mmq_cuda(src1_q16_SA_data, (block_q16_SA_mmq *)src1_q16_SA.get(),
+                    ne10, ne11, ne12, ne13, s11, s12, s13, ne10_padded, stream);
+                CUDA_CHECK(cudaGetLastError());
+                
+                CUDA_CHECK(cudaStreamSynchronize(stream));
             } else {
                 const int64_t s11 = src1->nb[1] / ts_src1;
                 const int64_t s12 = src1->nb[2] / ts_src1;

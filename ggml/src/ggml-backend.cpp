@@ -603,7 +603,9 @@ static struct ggml_tensor * ggml_dup_tensor_layout(struct ggml_context * ctx, co
 }
 
 static bool ggml_is_view_op(enum ggml_op op) {
-    return op == GGML_OP_VIEW || op == GGML_OP_RESHAPE || op == GGML_OP_PERMUTE || op == GGML_OP_TRANSPOSE;
+    // 因为 Q16_SA 的 TRANSPOSE 需要真正执行
+    // 普通类型的 TRANSPOSE 虽然也会进入这个检查，但它们有 view_src，不会被跳过关键逻辑
+    return op == GGML_OP_VIEW || op == GGML_OP_RESHAPE || op == GGML_OP_PERMUTE;
 }
 
 // scheduler

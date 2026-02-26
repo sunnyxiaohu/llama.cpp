@@ -666,6 +666,8 @@ void ggml_cuda_mul_mat_vec_q(
         dequantize_and_quantize_f32_to_q16_sa_cuda(dst_d, (block_q16_SA *)dst->data,
                                                    ne0*ne1*ne2*ne3, stream);
     }
+    
+    CUDA_CHECK(cudaStreamSynchronize(stream));
 }
 
 void ggml_cuda_op_mul_mat_vec_q(

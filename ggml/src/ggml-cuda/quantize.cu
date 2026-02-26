@@ -271,7 +271,7 @@ static __global__ void quantize_mmq_q16_SA(
     
     // Write scale and zero_point (only one thread per slot should do this)
     if (iqs % QK16_SA == 0) {
-        y[ib].scale[iqs/32] = __float2half(scale_val);
+        y[ib].scale[iqs/32] = scale_val;
         y[ib].zero_point[iqs/32] = zero_point;
     }
 }
@@ -417,5 +417,108 @@ void dequantize_and_quantize_f32_to_q16_sa_cuda(
 
     dequantize_and_quantize_f32_to_q16_sa_kernel<<<num_blocks, num_threads, 0, stream>>>(
         f32_data, q16_data, n_elements);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+static __global__ void convert_q16_SA_to_mmq(
+        const block_q16_SA * __restrict__ x, block_q16_SA_mmq * __restrict__ y,
+        const int64_t ne0, const int64_t ne1, const int64_t ne2, const int64_t ne3,
+        const int64_t s01, const int64_t s02, const int64_t s03,
+        const int64_t ne0_padded) {
+    // 索引与 quantize_mmq_q16_SA 一致
+    const int64_t i0 = ((int64_t)blockDim.x*blockIdx.y + threadIdx.x)*4;
+    
+    if (i0 >= ne0_padded) {
+        return;
+    }
+    
+    const int64_t i1 = blockIdx.x;
+    const int64_t i2 = blockIdx.z % ne2;
+    const int64_t i3 = blockIdx.z / ne2;
+    
+    // 目标 mmq 块索引（公式同 quantize_mmq_q16_SA）
+    const int64_t ib0 = blockIdx.z*((int64_t)gridDim.x*gridDim.y*blockDim.x/QK16_SA);
+    const int64_t ib = ib0 + (i0 / (4*QK16_SA))*ne1 + blockIdx.x;
+    const int64_t iqs = i0 % (4*QK16_SA);
+    // 每个 mmq 块含 4 个 q16_SA 块，slot 为槽位 (0-3)，offset_in_slot 为槽内偏移 (0-31)
+    const int64_t slot = iqs / QK16_SA;
+    const int64_t offset_in_slot = iqs % QK16_SA;
+    
+    const int64_t n_blocks_mmq_per_row = (ne0_padded + 4*QK16_SA - 1) / (4*QK16_SA);
+    const int64_t total_blocks_mmq = ne3*ne2*ne1*n_blocks_mmq_per_row;
+    if (ib < 0 || ib >= total_blocks_mmq || slot < 0 || slot >= 4) {
+        return;
+    }
+    
+    // 源偏移（s01/s02/s03 以块为单位）
+    const int64_t src_offset = i3*s03 + i2*s02 + i1*s01;
+    const int64_t ib_q16_SA = i0 / QK16_SA;
+    const int64_t n_blocks_q16_SA_per_row = (ne0 + QK16_SA - 1) / QK16_SA;
+    
+    if (ib_q16_SA >= 0 && ib_q16_SA < n_blocks_q16_SA_per_row &&
+        i1 >= 0 && i1 < ne1 && i2 >= 0 && i2 < ne2 && i3 >= 0 && i3 < ne3) {
+        const int64_t src_idx = src_offset + ib_q16_SA;
+        const int64_t max_src_idx = ne3 * ne2 * ne1 * n_blocks_q16_SA_per_row;
+        if (src_idx >= 0 && src_idx < max_src_idx) {
+            const block_q16_SA * src_block = &x[src_idx];
+            const int64_t src_elem_offset = i0 % QK16_SA;
+            // scale/zero_point 由每块的首元素线程写入
+            if (offset_in_slot == 0 && slot < 4) {
+                y[ib].scale[slot] = __half2float(src_block->scale);
+                y[ib].zero_point[slot] = src_block->zero_point;
+            }
+            for (int k = 0; k < 4; k++) {
+                const int64_t elem_idx = i0 + k;
+                const int64_t qs_idx = slot*QK16_SA + offset_in_slot + k;
+                const int64_t src_elem_idx = src_elem_offset + k;
+                
+                if (elem_idx < ne0 && src_elem_idx < QK16_SA && qs_idx < 4*QK16_SA && slot < 4) {
+                    y[ib].qs[qs_idx] = src_block->qs[src_elem_idx];
+                } else if (elem_idx < ne0_padded && qs_idx < 4*QK16_SA && slot < 4) {
+                    y[ib].qs[qs_idx] = 0;  // 填充写 0
+                }
+            }
+        } else {
+            // 源越界，用填充
+            if (offset_in_slot == 0 && slot < 4) {
+                y[ib].scale[slot] = 1.0f;
+                y[ib].zero_point[slot] = 0;
+            }
+            for (int k = 0; k < 4; k++) {
+                const int64_t elem_idx = i0 + k;
+                const int64_t qs_idx = slot*QK16_SA + offset_in_slot + k;
+                if (elem_idx < ne0_padded && qs_idx < 4*QK16_SA && slot < 4) {
+                    y[ib].qs[qs_idx] = 0;
+                }
+            }
+        }
+    } else {
+        // 越界时填充写 0
+        if (offset_in_slot == 0 && slot < 4) {
+            y[ib].scale[slot] = 1.0f;
+            y[ib].zero_point[slot] = 0;
+        }
+        for (int k = 0; k < 4; k++) {
+            const int64_t elem_idx = i0 + k;
+            const int64_t qs_idx = slot*QK16_SA + offset_in_slot + k;
+            if (elem_idx < ne0_padded && qs_idx < 4*QK16_SA && slot < 4) {
+                y[ib].qs[qs_idx] = 0;
+            }
+        }
+    }
+}
+
+void convert_q16_SA_to_mmq_cuda(
+        const block_q16_SA * x, block_q16_SA_mmq * y,
+        const int64_t ne0, const int64_t ne1, const int64_t ne2, const int64_t ne3,
+        const int64_t s01, const int64_t s02, const int64_t s03,
+        const int64_t ne0_padded, cudaStream_t stream) {
+    // 与 quantize_mmq_q16_SA_cuda 使用相同 grid/block 配置
+    const int64_t block_num_y = (ne0_padded + 4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ - 1) / (4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ);
+    const dim3 num_blocks(ne1, block_num_y, ne2*ne3);
+    const dim3 block_size(CUDA_QUANTIZE_BLOCK_SIZE_MMQ, 1, 1);
+    
+    convert_q16_SA_to_mmq<<<num_blocks, block_size, 0, stream>>>(
+        x, y, ne0, ne1, ne2, ne3, s01, s02, s03, ne0_padded);
     CUDA_CHECK(cudaGetLastError());
 }
